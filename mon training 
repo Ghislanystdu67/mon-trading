@@ -1,0 +1,100 @@
+import base64
+import io
+import math
+import re
+import struct
+import time
+import wave
+
+import pandas as pd
+import plotly.graph_objects as go
+from plotly.subplots import make_subplots
+import requests
+import streamlit as st
+from ta.momentum import RSIIndicator
+from ta.trend import EMAIndicator
+from ta.volatility import AverageTrueRange
+import yfinance as yf
+
+st.set_page_config(page_title="Assistant Trading Pro", layout="wide")
+st.title("Assistant de Trading Temps Réel (Entrée, Stop, Limites & Telegram)")
+
+if "trades_enregistres" not in st.session_state:
+  st.session_state.trades_enregistres = {}
+if "alertes_envoyees" not in st.session_state:
+  st.session_state.alertes_envoyees = set()
+
+
+def generer_bip_wav_base64(frequence: int = 880, duree_sec: float = 0.25) -> str:
+  sample_rate = 22050
+  n_samples = int(sample_rate * duree_sec)
+  buf = io.BytesIO()
+  with wave.open(buf, "wb") as wav_file:
+    wav_file.setnchannels(1)
+    wav_file.setsampwidth(2)
+    wav_file.setframerate(sample_rate)
+    for i in range(n_samples):
+      val = int(16000 * math.sin(2.0 * math.pi * frequence * (i / sample_rate)))
+      wav_file.writeframes(struct.pack("<h", val))
+  return base64.b64encode(buf.getvalue()).decode("ascii")
+
+
+def jouer_bip_alerte() -> None:
+  wav_b64 = generer_bip_wav_base64()
+  st.markdown(
+      f'<audio autoplay="true"><source src="data:audio/wav;base64,{wav_b64}" type="audio/wav"></audio>',
+      unsafe_allow_html=True,
+  )
+
+
+def parser_signal_texte(texte: str) -> dict:
+  t = texte.upper().replace(",", ".")
+  sens = None
+  if any(mot in t for mot in ("SELL", "VENTE", "SHORT")):
+    sens = "Vente à découvert (Short)"
+  elif any(mot in t for mot in ("BUY", "ACHAT", "LONG")):
+    sens = "Achat (Long)"
+
+  entree_val = None
+  m_zone = re.search(r"ENTR[ÉE]E?\s*[:\-]?\s*(\d+(?:\.\d+)?)\s*[-–]\s*(\d+(?:\.\d+)?)", t)
+  if m_zone:
+    b1, b2 = float(m_zone.group(1)), float(m_zone.group(2))
+    entree_val = round((b1 + b2) / 2.0, 4)
+  else:
+    m_entree_simple = re.search(r"ENTR[ÉE]E?\s*[:\-]?\s*(\d+(?:\.\d+)?)", t)
+    if m_entree_simple:
+      entree_val = float(m_entree_simple.group(1))
+
+  stop_val = None
+  m_sl = re.search(r"STOP\s*LOSS?\s*[:\-]?\s*(\d+(?:\.\d+)?)", t)
+  if m_sl:
+    stop_val = float(m_sl.group(1))
+
+  tps = []
+  for idx in (1, 2, 3):
+    m_tp = re.search(rf"TP\s*{idx}\s*[:\-]?\s*(\d+(?:\.\d+)?)", t)
+    if m_tp:
+      tps.append(float(m_tp.group(1)))
+
+  return {"sens": sens, "entree": entree_val, "stop": stop_val, "tps": tps}
+
+
+def envoyer_message_telegram(token: str, chat_id: str, texte: str) -> tuple[bool, str]:
+  if not token.strip() or not chat_id.strip():
+    return False, "Bot Token ou Chat ID manquant."
+  url = f"https://api.telegram.org/bot{token.strip()}/sendMessage"
+  try:
+    resp = requests.post(url, json={"chat_id": chat_id.strip(), "text": texte}, timeout=8)
+    if resp.ok:
+      return True, "Envoyé"
+    return False, f"Erreur Telegram ({resp.status_code}) : {resp.text}"
+  except requests.RequestException as exc:
+    return False, f"Erreur réseau : {exc}"
+
+
+@st.cache_data(ttl=30)
+def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
+  df_tmp = yf.download(symbole, period=periode, interval=intervalle, progress=False)
+  if df_tmp is None or df_tmp.empty:
+    return pd.DataFrame()
+  if isinstance(df
