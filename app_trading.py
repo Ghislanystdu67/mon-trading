@@ -1,8 +1,4 @@
 from datetime import datetime
-import io
-import math
-import struct
-import wave
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -452,16 +448,24 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
   pat_p = pat_res["principal"]
   hausse_b = bool(pat_p["est_hausse"])
 
+  # Zones de blocage probables : TP1 (prudent), TP2 (intermédiaire), TP3 (extension incertaine)
+  pas_tp = max(atr_v * 0.85, prix_v * 0.0025)
   dist_s = max(atr_v * cfg["mult_stop"], prix_v * 0.003)
-  dist_l = dist_s * cfg["rr"]
+  dist_l = max(dist_s * cfg["rr"], pas_tp * 2.0)
 
   entree_v = prix_v
   if hausse_b:
-    stop_v = max(0.0001, entree_v - dist_s)
+    tp1_v = entree_v + pas_tp
+    tp2_v = entree_v + pas_tp * 1.8
+    tp3_v = entree_v + pas_tp * 2.7
     lim_v = entree_v + dist_l
+    stop_v = max(0.0001, entree_v - dist_s)
   else:
-    stop_v = entree_v + dist_s
+    tp1_v = max(0.0001, entree_v - pas_tp)
+    tp2_v = max(0.0001, entree_v - pas_tp * 1.8)
+    tp3_v = max(0.0001, entree_v - pas_tp * 2.7)
     lim_v = max(0.0001, entree_v - dist_l)
+    stop_v = entree_v + dist_s
 
   risque_v = reservoir * (risque_pct / 100.0)
   risque_u = abs(entree_v - stop_v)
@@ -472,8 +476,11 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
       "df": df_out,
       "prix": prix_v,
       "entree": entree_v,
-      "stop": stop_v,
+      "tp1": tp1_v,
+      "tp2": tp2_v,
+      "tp3": tp3_v,
       "limite": lim_v,
+      "stop": stop_v,
       "qte": qte_v,
       "risque_eur": risque_v,
       "gain_eur": gain_v,
@@ -491,8 +498,11 @@ pat_princ = cible_courante["pat_info"]["principal"]
 est_hausse = bool(pat_princ["est_hausse"])
 prix_act = cible_courante["prix"]
 entree_auto = cible_courante["entree"]
-stop_auto = cible_courante["stop"]
+tp1_auto = cible_courante["tp1"]
+tp2_auto = cible_courante["tp2"]
+tp3_auto = cible_courante["tp3"]
 lim_auto = cible_courante["limite"]
+stop_auto = cible_courante["stop"]
 rsi_valeur = (
     float(df_cible["RSI_14"].iloc[-1])
     if pd.notna(df_cible["RSI_14"].iloc[-1])
@@ -522,8 +532,11 @@ st.markdown(
       <b>{pat_princ['nom']}</b> — <span style="color:#cbd5e1;">{pat_princ['explication']}</span>
       <div class="chips">
         <div class="chip">🎯 <b>Entrée auto :</b> {formater_prix(entree_auto)}</div>
-        <div class="chip">🛑 <b>Stop auto :</b> {formater_prix(stop_auto)}</div>
         <div class="chip">✅ <b>Limite auto :</b> {formater_prix(lim_auto)}</div>
+        <div class="chip">🛑 <b>Stop auto :</b> {formater_prix(stop_auto)}</div>
+        <div class="chip">🎯 <b>TP1 (blocage probable) :</b> {formater_prix(tp1_auto)}</div>
+        <div class="chip">🎯 <b>TP2 (zone suivante) :</b> {formater_prix(tp2_auto)}</div>
+        <div class="chip">⚡ <b>TP3 (incertain) :</b> {formater_prix(tp3_auto)}</div>
         <div class="chip">📈 <b>RSI (14) :</b> {zone_rsi_texte}</div>
       </div>
     </div>
@@ -531,6 +544,7 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
+# Ordre demandé : Limite avant Stop
 m1, m2, m3, m4 = st.columns(4)
 m1.metric(
     "Prix direct",
@@ -539,15 +553,15 @@ m1.metric(
     delta_color="off",
 )
 m2.metric(
+    "Limite auto",
+    formater_prix(lim_auto),
+    delta=f"+{cible_courante['gain_eur']:.2f} € visés",
+)
+m3.metric(
     "Stop auto",
     formater_prix(stop_auto),
     delta=f"-{cible_courante['risque_eur']:.2f} € max",
     delta_color="inverse",
-)
-m3.metric(
-    "Limite auto",
-    formater_prix(lim_auto),
-    delta=f"+{cible_courante['gain_eur']:.2f} € visés",
 )
 m4.metric(
     "Taille auto",
@@ -647,11 +661,21 @@ fig.add_annotation(
     col=1,
 )
 
+# Ordre demandé : Entrée -> Limite -> Stop, puis TP1 / TP2 / TP3
 fig.add_hline(
     y=entree_auto,
     line_dash="solid",
     line_color="#60a5fa",
     annotation_text=f"Entrée {formater_prix(entree_auto)}",
+    annotation_position="top left",
+    row=1,
+    col=1,
+)
+fig.add_hline(
+    y=lim_auto,
+    line_dash="dash",
+    line_color="#34d399",
+    annotation_text=f"Limite {formater_prix(lim_auto)}",
     annotation_position="top left",
     row=1,
     col=1,
@@ -666,11 +690,29 @@ fig.add_hline(
     col=1,
 )
 fig.add_hline(
-    y=lim_auto,
-    line_dash="dash",
-    line_color="#34d399",
-    annotation_text=f"Limite {formater_prix(lim_auto)}",
-    annotation_position="top left",
+    y=tp1_auto,
+    line_dash="dot",
+    line_color="#a3e635",
+    annotation_text=f"TP1 {formater_prix(tp1_auto)}",
+    annotation_position="bottom right",
+    row=1,
+    col=1,
+)
+fig.add_hline(
+    y=tp2_auto,
+    line_dash="dot",
+    line_color="#facc15",
+    annotation_text=f"TP2 {formater_prix(tp2_auto)}",
+    annotation_position="bottom right",
+    row=1,
+    col=1,
+)
+fig.add_hline(
+    y=tp3_auto,
+    line_dash="dot",
+    line_color="#fb923c",
+    annotation_text=f"TP3 (incertain) {formater_prix(tp3_auto)}",
+    annotation_position="bottom right",
     row=1,
     col=1,
 )
@@ -766,7 +808,7 @@ fig.update_layout(
     template="plotly_dark",
     paper_bgcolor="#0b0f17",
     plot_bgcolor="#111827",
-    height=580,
+    height=600,
     xaxis_rangeslider_visible=False,
     hovermode="x unified",
     legend=dict(
@@ -791,8 +833,11 @@ with st.expander("Autres actifs (Or, Cryptos, ETF)", expanded=False):
           "Sens": p["direction"],
           "Figure": p["nom"],
           "Entrée": formater_prix(d["entree"]),
-          "Stop": formater_prix(d["stop"]),
           "Limite": formater_prix(d["limite"]),
+          "Stop": formater_prix(d["stop"]),
+          "TP1": formater_prix(d["tp1"]),
+          "TP2": formater_prix(d["tp2"]),
+          "TP3": formater_prix(d["tp3"]),
       })
   if lignes_autres:
     st.dataframe(
