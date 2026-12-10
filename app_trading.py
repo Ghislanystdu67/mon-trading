@@ -746,4 +746,4 @@ with st.expander("Autres actifs (Or, Cryptos, ETF)", expanded=False):
   if lignes_autres:
     st.dataframe(pd.DataFrame(lignes_autres), use_container_width=True, hide_index=True)
 
-rafraichissement_continu_js(vitesse_sec)s
+rafraichissement_continu_js(vitesse_sec)
