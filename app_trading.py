@@ -1,22 +1,22 @@
-import base64
+from datetime import datetime
 import io
 import math
-import re
 import struct
-import urllib.parse
 import wave
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
-import requests
 import streamlit as st
 import streamlit.components.v1 as components
 from ta.momentum import RSIIndicator
 from ta.trend import EMAIndicator
 from ta.volatility import AverageTrueRange
 import yfinance as yf
+
+PARIS_TZ = ZoneInfo("Europe/Paris")
 
 st.set_page_config(
     page_title="Trading Live — Bougies & Retournements",
@@ -84,12 +84,13 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-if "alertes_envoyees" not in st.session_state:
-  st.session_state.alertes_envoyees = set()
+
+def heure_paris_maintenant() -> str:
+  return datetime.now(PARIS_TZ).strftime("%H:%M:%S")
 
 
 def rafraichissement_continu_js(secondes: int) -> None:
-  """Relance l'actualisation côté navigateur sans bloquer le serveur Streamlit."""
+  """Actualise la page côté navigateur sans bloquer Streamlit."""
   if secondes <= 0:
     return
   ms = secondes * 1000
@@ -113,76 +114,6 @@ def rafraichissement_continu_js(secondes: int) -> None:
   )
 
 
-def generer_bip_wav_base64(frequence: int = 880, duree_sec: float = 0.22) -> str:
-  sample_rate = 22050
-  n_samples = int(sample_rate * duree_sec)
-  buf = io.BytesIO()
-  with wave.open(buf, "wb") as wav_file:
-    wav_file.setnchannels(1)
-    wav_file.setsampwidth(2)
-    wav_file.setframerate(sample_rate)
-    for i in range(n_samples):
-      val = int(16000 * math.sin(2.0 * math.pi * frequence * (i / sample_rate)))
-      wav_file.writeframes(struct.pack("<h", val))
-  return base64.b64encode(buf.getvalue()).decode("ascii")
-
-
-def jouer_bip_alerte() -> None:
-  wav_b64 = generer_bip_wav_base64()
-  st.markdown(
-      f'<audio autoplay="true"><source src="data:audio/wav;base64,{wav_b64}" type="audio/wav"></audio>',
-      unsafe_allow_html=True,
-  )
-
-
-def resoudre_chat_id_telegram(token: str, entree_tg: str) -> str:
-  val = entree_tg.strip()
-  if not val:
-    return ""
-  m_link = re.search(r"(?:https?://)?(?:t\.me|telegram\.me)/([A-Za-z0-9_]+)", val, re.I)
-  if m_link:
-    handle = m_link.group(1)
-    if not handle.startswith("+"):
-      val = "@" + handle
-  if re.fullmatch(r"-?\d+", val):
-    return val
-  if val.startswith("@") and token.strip():
-    cible_handle = val.lower()
-    try:
-      resp = requests.get(f"https://api.telegram.org/bot{token.strip()}/getUpdates", timeout=5)
-      if resp.ok:
-        for item in reversed(resp.json().get("result", [])):
-          msg = item.get("message") or item.get("channel_post") or {}
-          chat = msg.get("chat") or {}
-          username = ("@" + chat["username"].lower()) if chat.get("username") else ""
-          if username == cible_handle and chat.get("id") is not None:
-            return str(chat["id"])
-    except requests.RequestException:
-      pass
-  return val
-
-
-def envoyer_message_telegram(token: str, entree_chat: str, texte: str) -> tuple[bool, str]:
-  if not token.strip():
-    return False, "Bot Token manquant."
-  chat_id = resoudre_chat_id_telegram(token, entree_chat)
-  if not chat_id:
-    return False, "Lien / Chat ID Telegram manquant."
-  url = f"https://api.telegram.org/bot{token.strip()}/sendMessage"
-  try:
-    resp = requests.post(url, json={"chat_id": chat_id, "text": texte}, timeout=6)
-    if resp.ok:
-      return True, "Envoyé"
-    return False, f"Erreur Telegram ({resp.status_code}) : {resp.text}"
-  except requests.RequestException as exc:
-    return False, f"Erreur réseau : {exc}"
-
-
-def url_qr_code(texte: str) -> str:
-  encoded = urllib.parse.quote(texte.strip())
-  return f"https://api.qrserver.com/v1/create-qr-code/?size=170x170&data={encoded}"
-
-
 def formater_prix(val: float) -> str:
   if abs(val) >= 100:
     return f"{val:,.2f}"
@@ -191,9 +122,11 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=2)
+@st.cache_data(ttl=1)
 def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
-  df_tmp = yf.download(symbole, period=periode, interval=intervalle, progress=False, threads=False)
+  df_tmp = yf.download(
+      symbole, period=periode, interval=intervalle, progress=False, threads=False
+  )
   if df_tmp is None or df_tmp.empty:
     return pd.DataFrame()
   if isinstance(df_tmp.columns, pd.MultiIndex):
@@ -208,7 +141,9 @@ def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame
   return df_tmp
 
 
-def detecter_patterns_retournement(df: pd.DataFrame, atr_v: float, prix_act: float) -> dict:
+def detecter_patterns_retournement(
+    df: pd.DataFrame, atr_v: float, prix_act: float
+) -> dict:
   highs = df["High"].to_numpy(dtype=float)
   lows = df["Low"].to_numpy(dtype=float)
   closes = df["Close"].to_numpy(dtype=float)
@@ -267,7 +202,9 @@ def detecter_patterns_retournement(df: pd.DataFrame, atr_v: float, prix_act: flo
           "points_idx": [i1, i2, i3],
           "points_y": [float(highs[i1]), float(highs[i2]), float(highs[i3])],
           "cible_y": prix_act - projection_y,
-          "explication": "Trois sommets alignés : résistance haute, descente probable.",
+          "explication": (
+              "Trois sommets alignés : résistance haute, descente probable."
+          ),
       })
 
   if len(creux_idx) >= 3:
@@ -285,7 +222,11 @@ def detecter_patterns_retournement(df: pd.DataFrame, atr_v: float, prix_act: flo
 
   if len(pics_idx) >= 3:
     g, t, d = pics_idx[-3], pics_idx[-2], pics_idx[-1]
-    if highs[t] > highs[g] * 1.005 and highs[t] > highs[d] * 1.005 and tol(highs[g], highs[d], 0.02):
+    if (
+        highs[t] > highs[g] * 1.005
+        and highs[t] > highs[d] * 1.005
+        and tol(highs[g], highs[d], 0.02)
+    ):
       patterns_trouves.append({
           "nom": "Head & Shoulders",
           "direction": "DESCEND (BAISSE) → VENDRE",
@@ -298,7 +239,11 @@ def detecter_patterns_retournement(df: pd.DataFrame, atr_v: float, prix_act: flo
 
   if len(creux_idx) >= 3:
     g, t, d = creux_idx[-3], creux_idx[-2], creux_idx[-1]
-    if lows[t] < lows[g] * 0.995 and lows[t] < lows[d] * 0.995 and tol(lows[g], lows[d], 0.02):
+    if (
+        lows[t] < lows[g] * 0.995
+        and lows[t] < lows[d] * 0.995
+        and tol(lows[g], lows[d], 0.02)
+    ):
       patterns_trouves.append({
           "nom": "Inverse Head & Shoulders",
           "direction": "MONTE (HAUSSE) → ACHETER",
@@ -322,7 +267,9 @@ def detecter_patterns_retournement(df: pd.DataFrame, atr_v: float, prix_act: flo
           "points_idx": [p1, p2],
           "points_y": [float(highs[p1]), float(highs[p2])],
           "cible_y": prix_act - projection_y,
-          "explication": "Biseau ascendant : essoufflement de la hausse, descente probable.",
+          "explication": (
+              "Biseau ascendant : essoufflement de la hausse, descente probable."
+          ),
       })
     elif pente_haut < 0 and pente_bas < 0 and abs(pente_bas) < abs(pente_haut):
       patterns_trouves.append({
@@ -341,7 +288,11 @@ def detecter_patterns_retournement(df: pd.DataFrame, atr_v: float, prix_act: flo
     m_gauche = float(np.mean(zone_20[:tiers]))
     m_milieu = float(np.mean(zone_20[tiers : 2 * tiers]))
     m_droite = float(np.mean(zone_20[2 * tiers :]))
-    if m_milieu < m_gauche * 0.992 and m_milieu < m_droite * 0.992 and m_droite > m_milieu * 1.005:
+    if (
+        m_milieu < m_gauche * 0.992
+        and m_milieu < m_droite * 0.992
+        and m_droite > m_milieu * 1.005
+    ):
       idx_min_20 = int(n - 20 + np.argmin(zone_20))
       patterns_trouves.append({
           "nom": "Rounding Bottom",
@@ -364,11 +315,17 @@ def detecter_patterns_retournement(df: pd.DataFrame, atr_v: float, prix_act: flo
           "points_idx": [p1, p2],
           "points_y": [float(highs[p1]), float(highs[p2])],
           "cible_y": prix_act - projection_y,
-          "explication": "Sommet élargi : forte volatilité en haut, descente probable.",
+          "explication": (
+              "Sommet élargi : forte volatilité en haut, descente probable."
+          ),
       })
 
-  ema_court = float(EMAIndicator(close=df["Close"], window=9).ema_indicator().iloc[-1])
-  ema_long = float(EMAIndicator(close=df["Close"], window=21).ema_indicator().iloc[-1])
+  ema_court = float(
+      EMAIndicator(close=df["Close"], window=9).ema_indicator().iloc[-1]
+  )
+  ema_long = float(
+      EMAIndicator(close=df["Close"], window=21).ema_indicator().iloc[-1]
+  )
   rsi_act = float(RSIIndicator(close=df["Close"], window=14).rsi().iloc[-1])
 
   if patterns_trouves:
@@ -408,6 +365,12 @@ if not tickers:
   tickers = ["GC=F", "BTC-USD", "SPY"]
 
 actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
+decalage_prix = st.sidebar.number_input(
+    "Ajustement prix courtier (+/-)",
+    value=-22.49,
+    step=0.01,
+    format="%.2f",
+)
 
 horizon_choix = st.sidebar.selectbox(
     "Bougies",
@@ -415,43 +378,39 @@ horizon_choix = st.sidebar.selectbox(
     index=1,
 )
 config_horizon = {
-    "15m (rapide)": {"periode": "5d", "intervalle": "15m", "mult_stop": 1.2, "rr": 2.0},
-    "1h (moyen)": {"periode": "1mo", "intervalle": "1h", "mult_stop": 1.5, "rr": 2.0},
-    "1d (swing)": {"periode": "6mo", "intervalle": "1d", "mult_stop": 2.0, "rr": 2.5},
+    "15m (rapide)": {
+        "periode": "5d",
+        "intervalle": "15m",
+        "mult_stop": 1.2,
+        "rr": 2.0,
+    },
+    "1h (moyen)": {
+        "periode": "1mo",
+        "intervalle": "1h",
+        "mult_stop": 1.5,
+        "rr": 2.0,
+    },
+    "1d (swing)": {
+        "periode": "6mo",
+        "intervalle": "1d",
+        "mult_stop": 2.0,
+        "rr": 2.5,
+    },
 }
 cfg = config_horizon[horizon_choix]
 
 st.sidebar.header("2. Capital & Risque")
-reservoir = st.sidebar.number_input("Fonds disponibles (€)", min_value=1.0, value=48.36, step=1.0)
-risque_pct = st.sidebar.slider("Risque / trade (%)", min_value=0.5, max_value=10.0, value=2.0, step=0.5)
-
-st.sidebar.header("3. Telegram rapide")
-telegram_actif = st.sidebar.checkbox("Alertes Telegram auto", value=True)
-telegram_lien_ou_id = st.sidebar.text_input(
-    "Lien t.me / @nom / Chat ID",
-    value="",
-    placeholder="Ex: https://t.me/mon_bot ou @mon_pseudo",
+reservoir = st.sidebar.number_input(
+    "Fonds disponibles (€)", min_value=1.0, value=48.36, step=1.0
 )
-telegram_token = st.sidebar.text_input("Bot Token", type="password", value="")
+risque_pct = st.sidebar.slider(
+    "Risque / trade (%)", min_value=0.5, max_value=10.0, value=2.0, step=0.5
+)
 
-if telegram_lien_ou_id.strip():
-  st.sidebar.image(url_qr_code(telegram_lien_ou_id), caption="QR Code Telegram", width=150)
-
-if st.sidebar.button("Tester Telegram"):
-  ok_t, msg_t = envoyer_message_telegram(
-      telegram_token,
-      telegram_lien_ou_id,
-      "✅ Telegram connecté à ton appli de trading en direct !",
-  )
-  if ok_t:
-    st.sidebar.success("Message envoyé sur Telegram !")
-  else:
-    st.sidebar.error(msg_t)
-
-st.sidebar.header("4. Direct non-stop")
+st.sidebar.header("3. Direct non-stop")
 vitesse_sec = st.sidebar.selectbox(
     "Rythme d'actualisation",
-    options=[2, 5, 10, 0],
+    options=[1, 2, 5, 0],
     format_func=lambda x: "Pause" if x == 0 else f"Toutes les {x} sec (non-stop)",
     index=0,
 )
@@ -460,23 +419,34 @@ if st.sidebar.button("Actualiser"):
   st.rerun()
 
 
-def calculer_actif_auto(symbole: str) -> dict | None:
+def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
   df_tmp = charger_donnees(symbole, cfg["periode"], cfg["intervalle"])
   if df_tmp.empty or len(df_tmp) < 25:
     return None
 
-  close_s = df_tmp["Close"]
-  high_s = df_tmp["High"]
-  low_s = df_tmp["Low"]
-
   df_out = df_tmp.copy()
+  if offset != 0.0:
+    for col in ["Open", "High", "Low", "Close"]:
+      if col in df_out.columns:
+        df_out[col] = df_out[col] + offset
+
+  close_s = df_out["Close"]
+  high_s = df_out["High"]
+  low_s = df_out["Low"]
+
   df_out["EMA_12"] = EMAIndicator(close=close_s, window=12).ema_indicator()
   df_out["EMA_26"] = EMAIndicator(close=close_s, window=26).ema_indicator()
   df_out["RSI_14"] = RSIIndicator(close=close_s, window=14).rsi()
-  atr_s = AverageTrueRange(high=high_s, low=low_s, close=close_s, window=14).average_true_range()
+  atr_s = AverageTrueRange(
+      high=high_s, low=low_s, close=close_s, window=14
+  ).average_true_range()
 
   prix_v = float(close_s.iloc[-1])
-  atr_v = float(atr_s.iloc[-1]) if pd.notna(atr_s.iloc[-1]) and atr_s.iloc[-1] > 0 else prix_v * 0.01
+  atr_v = (
+      float(atr_s.iloc[-1])
+      if pd.notna(atr_s.iloc[-1]) and atr_s.iloc[-1] > 0
+      else prix_v * 0.01
+  )
 
   pat_res = detecter_patterns_retournement(df_out, atr_v, prix_v)
   pat_p = pat_res["principal"]
@@ -511,8 +481,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   }
 
 
-# Charge d'abord l'actif sélectionné en priorité pour un affichage rapide
-cible_courante = calculer_actif_auto(actif_cible)
+cible_courante = calculer_actif_auto(actif_cible, decalage_prix)
 if cible_courante is None:
   st.error(f"Impossible de charger les bougies pour {actif_cible}.")
   st.stop()
@@ -524,8 +493,21 @@ prix_act = cible_courante["prix"]
 entree_auto = cible_courante["entree"]
 stop_auto = cible_courante["stop"]
 lim_auto = cible_courante["limite"]
+rsi_valeur = (
+    float(df_cible["RSI_14"].iloc[-1])
+    if pd.notna(df_cible["RSI_14"].iloc[-1])
+    else 50.0
+)
+heure_exacte = heure_paris_maintenant()
 
-st.markdown(f"### 📊 {actif_cible} — {formater_prix(prix_act)} ({df_cible.index[-1].strftime('%d/%m %H:%M:%S')})")
+if rsi_valeur >= 70:
+  zone_rsi_texte = f"Surachat ({rsi_valeur:.1f})"
+elif rsi_valeur <= 30:
+  zone_rsi_texte = f"Survente ({rsi_valeur:.1f})"
+else:
+  zone_rsi_texte = f"Neutre ({rsi_valeur:.1f})"
+
+st.markdown(f"### 📊 {actif_cible} — {formater_prix(prix_act)} | 🕒 {heure_exacte}")
 
 tag_html = (
     f'<span class="tag-up">▲ {pat_princ["direction"]}</span>'
@@ -542,6 +524,7 @@ st.markdown(
         <div class="chip">🎯 <b>Entrée auto :</b> {formater_prix(entree_auto)}</div>
         <div class="chip">🛑 <b>Stop auto :</b> {formater_prix(stop_auto)}</div>
         <div class="chip">✅ <b>Limite auto :</b> {formater_prix(lim_auto)}</div>
+        <div class="chip">📈 <b>RSI (14) :</b> {zone_rsi_texte}</div>
       </div>
     </div>
     """,
@@ -549,21 +532,39 @@ st.markdown(
 )
 
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Prix direct", formater_prix(prix_act), delta=f"Entrée : {formater_prix(entree_auto)}", delta_color="off")
-m2.metric("Stop auto", formater_prix(stop_auto), delta=f"-{cible_courante['risque_eur']:.2f} € max", delta_color="inverse")
-m3.metric("Limite auto", formater_prix(lim_auto), delta=f"+{cible_courante['gain_eur']:.2f} € visés")
-m4.metric("Taille auto", f"{cible_courante['qte']:.4f}", delta=f"Fonds : {reservoir:.2f} €", delta_color="off")
+m1.metric(
+    "Prix direct",
+    formater_prix(prix_act),
+    delta=f"Entrée : {formater_prix(entree_auto)}",
+    delta_color="off",
+)
+m2.metric(
+    "Stop auto",
+    formater_prix(stop_auto),
+    delta=f"-{cible_courante['risque_eur']:.2f} € max",
+    delta_color="inverse",
+)
+m3.metric(
+    "Limite auto",
+    formater_prix(lim_auto),
+    delta=f"+{cible_courante['gain_eur']:.2f} € visés",
+)
+m4.metric(
+    "Taille auto",
+    f"{cible_courante['qte']:.4f}",
+    delta=f"Fonds : {reservoir:.2f} €",
+    delta_color="off",
+)
 
-# --- GRAPHIQUE BOUGIES EN DIRECT ---
 fig = make_subplots(
     rows=2,
     cols=1,
     shared_xaxes=True,
-    vertical_spacing=0.07,
-    row_heights=[0.76, 0.24],
+    vertical_spacing=0.08,
+    row_heights=[0.74, 0.26],
     subplot_titles=(
         f"Bougies {actif_cible} ({cfg['intervalle']}) | Prix : {formater_prix(prix_act)}",
-        "RSI (14)",
+        f"RSI (14) — {zone_rsi_texte}",
     ),
 )
 
@@ -583,17 +584,30 @@ fig.add_trace(
 )
 
 fig.add_trace(
-    go.Scatter(x=df_cible.index, y=df_cible["EMA_12"], name="EMA 12", line=dict(width=1.5, color="#38bdf8")),
+    go.Scatter(
+        x=df_cible.index,
+        y=df_cible["EMA_12"],
+        name="EMA 12",
+        line=dict(width=1.5, color="#38bdf8"),
+    ),
     row=1,
     col=1,
 )
 fig.add_trace(
-    go.Scatter(x=df_cible.index, y=df_cible["EMA_26"], name="EMA 26", line=dict(width=1.5, color="#f59e0b")),
+    go.Scatter(
+        x=df_cible.index,
+        y=df_cible["EMA_26"],
+        name="EMA 26",
+        line=dict(width=1.5, color="#f59e0b"),
+    ),
     row=1,
     col=1,
 )
 
-pts_x = [df_cible.index[min(max(int(i), 0), len(df_cible) - 1)] for i in pat_princ["points_idx"]]
+pts_x = [
+    df_cible.index[min(max(int(i), 0), len(df_cible) - 1)]
+    for i in pat_princ["points_idx"]
+]
 pts_y = [float(y) for y in pat_princ["points_y"]]
 couleur_sens = "#34d399" if est_hausse else "#f87171"
 
@@ -604,7 +618,9 @@ fig.add_trace(
         mode="lines+markers",
         name=pat_princ["nom"],
         line=dict(color=couleur_sens, width=2.4, dash="dot"),
-        marker=dict(size=8, color=couleur_sens, line=dict(color="#ffffff", width=1)),
+        marker=dict(
+            size=8, color=couleur_sens, line=dict(color="#ffffff", width=1)
+        ),
     ),
     row=1,
     col=1,
@@ -659,13 +675,59 @@ fig.add_hline(
     col=1,
 )
 
-fig.add_trace(
-    go.Scatter(x=df_cible.index, y=df_cible["RSI_14"], name="RSI (14)", line=dict(color="#c084fc", width=1.6)),
+fig.add_hrect(
+    y0=70,
+    y1=100,
+    fillcolor="rgba(248, 113, 113, 0.12)",
+    line_width=0,
     row=2,
     col=1,
 )
-fig.add_hline(y=70, line_dash="dot", line_color="#f87171", annotation_text="70", row=2, col=1)
-fig.add_hline(y=30, line_dash="dot", line_color="#34d399", annotation_text="30", row=2, col=1)
+fig.add_hrect(
+    y0=0,
+    y1=30,
+    fillcolor="rgba(52, 211, 153, 0.12)",
+    line_width=0,
+    row=2,
+    col=1,
+)
+fig.add_trace(
+    go.Scatter(
+        x=df_cible.index,
+        y=df_cible["RSI_14"],
+        name="RSI (14)",
+        line=dict(color="#c084fc", width=1.8),
+    ),
+    row=2,
+    col=1,
+)
+fig.add_hline(
+    y=70,
+    line_dash="dot",
+    line_color="#f87171",
+    annotation_text="Surachat (70)",
+    annotation_position="top left",
+    row=2,
+    col=1,
+)
+fig.add_hline(
+    y=50,
+    line_dash="dash",
+    line_color="#94a3b8",
+    annotation_text="Neutre (50)",
+    annotation_position="top left",
+    row=2,
+    col=1,
+)
+fig.add_hline(
+    y=30,
+    line_dash="dot",
+    line_color="#34d399",
+    annotation_text="Survente (30)",
+    annotation_position="bottom left",
+    row=2,
+    col=1,
+)
 
 fig.update_xaxes(
     tickformat="%d/%m %H:%M",
@@ -675,63 +737,52 @@ fig.update_xaxes(
     row=2,
     col=1,
 )
-fig.update_xaxes(tickformat="%d/%m %H:%M", showgrid=True, gridcolor="rgba(148,163,184,0.14)", row=1, col=1)
-fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.14)", side="right", title_text="Prix", row=1, col=1)
-fig.update_yaxes(showgrid=True, gridcolor="rgba(148,163,184,0.14)", side="right", range=[0, 100], title_text="RSI", row=2, col=1)
+fig.update_xaxes(
+    tickformat="%d/%m %H:%M",
+    showgrid=True,
+    gridcolor="rgba(148,163,184,0.14)",
+    row=1,
+    col=1,
+)
+fig.update_yaxes(
+    showgrid=True,
+    gridcolor="rgba(148,163,184,0.14)",
+    side="right",
+    title_text="Prix",
+    row=1,
+    col=1,
+)
+fig.update_yaxes(
+    showgrid=True,
+    gridcolor="rgba(148,163,184,0.14)",
+    side="right",
+    range=[0, 100],
+    title_text="RSI",
+    row=2,
+    col=1,
+)
 
 fig.update_layout(
     template="plotly_dark",
     paper_bgcolor="#0b0f17",
     plot_bgcolor="#111827",
-    height=560,
+    height=580,
     xaxis_rangeslider_visible=False,
     hovermode="x unified",
-    legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
+    legend=dict(
+        orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0
+    ),
 )
 st.plotly_chart(fig, use_container_width=True)
 
-if st.button("✈️ Envoyer ce plan auto sur Telegram"):
-  msg_plan = (
-      f"📊 {actif_cible} ({df_cible.index[-1].strftime('%d/%m %H:%M')})\n"
-      f"Sens : {pat_princ['direction']}\n"
-      f"Figure : {pat_princ['nom']}\n"
-      f"Entrée auto : {formater_prix(entree_auto)}\n"
-      f"Stop auto : {formater_prix(stop_auto)}\n"
-      f"Limite auto : {formater_prix(lim_auto)}"
-  )
-  ok_p, info_p = envoyer_message_telegram(telegram_token, telegram_lien_ou_id, msg_plan)
-  if ok_p:
-    st.success("Plan envoyé sur Telegram !")
-  else:
-    st.error(info_p)
-
-if telegram_actif:
-  if est_hausse:
-    pct_lim = ((prix_act - entree_auto) / max(lim_auto - entree_auto, 1e-9)) * 100.0
-    pct_stp = ((entree_auto - prix_act) / max(entree_auto - stop_auto, 1e-9)) * 100.0
-  else:
-    pct_lim = ((entree_auto - prix_act) / max(entree_auto - lim_auto, 1e-9)) * 100.0
-    pct_stp = ((prix_act - entree_auto) / max(stop_auto - entree_auto, 1e-9)) * 100.0
-
-  if pct_lim >= 75.0 or pct_stp >= 75.0:
-    etat_al = "LIMITE" if pct_lim >= pct_stp else "STOP"
-    cle_al = f"{actif_cible}|{etat_al}|{round(entree_auto, 4)}|{round(stop_auto, 4)}|{round(lim_auto, 4)}"
-    if cle_al not in st.session_state.alertes_envoyees:
-      msg_al = (
-          f"⚡ Alerte {etat_al} auto sur {actif_cible}\n"
-          f"Prix : {formater_prix(prix_act)}\n"
-          f"Entrée : {formater_prix(entree_auto)} | Stop : {formater_prix(stop_auto)} | Limite : {formater_prix(lim_auto)}"
-      )
-      ok_al, _ = envoyer_message_telegram(telegram_token, telegram_lien_ou_id, msg_al)
-      if ok_al:
-        st.session_state.alertes_envoyees.add(cle_al)
-        jouer_bip_alerte()
-
-# Tableau des autres actifs en bas (ne cache plus le graphique sur mobile)
 with st.expander("Autres actifs (Or, Cryptos, ETF)", expanded=False):
   lignes_autres = []
   for sym in tickers:
-    d = cible_courante if sym == actif_cible else calculer_actif_auto(sym)
+    d = (
+        cible_courante
+        if sym == actif_cible
+        else calculer_actif_auto(sym, decalage_prix)
+    )
     if d is not None:
       p = d["pat_info"]["principal"]
       lignes_autres.append({
@@ -744,6 +795,8 @@ with st.expander("Autres actifs (Or, Cryptos, ETF)", expanded=False):
           "Limite": formater_prix(d["limite"]),
       })
   if lignes_autres:
-    st.dataframe(pd.DataFrame(lignes_autres), use_container_width=True, hide_index=True)
+    st.dataframe(
+        pd.DataFrame(lignes_autres), use_container_width=True, hide_index=True
+    )
 
 rafraichissement_continu_js(vitesse_sec)
