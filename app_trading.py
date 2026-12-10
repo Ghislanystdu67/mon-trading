@@ -3,7 +3,6 @@ import io
 import math
 import re
 import struct
-import time
 import urllib.parse
 import wave
 
@@ -13,13 +12,14 @@ import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import requests
 import streamlit as st
+import streamlit.components.v1 as components
 from ta.momentum import RSIIndicator
 from ta.trend import EMAIndicator
 from ta.volatility import AverageTrueRange
 import yfinance as yf
 
 st.set_page_config(
-    page_title="Trading Auto — Or, Cryptos, ETF & Retournements",
+    page_title="Trading Live — Bougies & Retournements",
     page_icon="📊",
     layout="wide",
 )
@@ -36,15 +36,15 @@ st.markdown(
         border-right: 1px solid #1f2937;
       }
       .block-container {
-        padding-top: 1rem;
+        padding-top: 0.8rem;
         padding-bottom: 2rem;
       }
       .box-signal {
         background: #131b2e;
         border: 1px solid #24324d;
         border-radius: 14px;
-        padding: 14px 16px;
-        margin: 8px 0 14px 0;
+        padding: 12px 14px;
+        margin: 6px 0 12px 0;
       }
       .tag-up {
         display: inline-block;
@@ -70,24 +70,47 @@ st.markdown(
         display: flex;
         flex-wrap: wrap;
         gap: 8px;
-        margin-top: 10px;
+        margin-top: 8px;
       }
       .chip {
         background: #0b1220;
         border: 1px solid #263554;
         border-radius: 8px;
-        padding: 7px 11px;
-        font-size: 0.9rem;
+        padding: 6px 10px;
+        font-size: 0.88rem;
       }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
-st.title("📊 Trading Auto — Or, Cryptos, ETF & Retournements")
-
 if "alertes_envoyees" not in st.session_state:
   st.session_state.alertes_envoyees = set()
+
+
+def rafraichissement_continu_js(secondes: int) -> None:
+  """Relance l'actualisation côté navigateur sans bloquer le serveur Streamlit."""
+  if secondes <= 0:
+    return
+  ms = secondes * 1000
+  components.html(
+      f"""
+      <script>
+        setTimeout(function() {{
+          const parentDoc = window.parent.document;
+          const buttons = Array.from(parentDoc.querySelectorAll('button'));
+          const refreshBtn = buttons.find(b => b.innerText && b.innerText.includes('Actualiser'));
+          if (refreshBtn) {{
+            refreshBtn.click();
+          }} else {{
+            window.parent.location.reload();
+          }}
+        }}, {ms});
+      </script>
+      """,
+      height=0,
+      width=0,
+  )
 
 
 def generer_bip_wav_base64(frequence: int = 880, duree_sec: float = 0.22) -> str:
@@ -126,7 +149,7 @@ def resoudre_chat_id_telegram(token: str, entree_tg: str) -> str:
   if val.startswith("@") and token.strip():
     cible_handle = val.lower()
     try:
-      resp = requests.get(f"https://api.telegram.org/bot{token.strip()}/getUpdates", timeout=8)
+      resp = requests.get(f"https://api.telegram.org/bot{token.strip()}/getUpdates", timeout=5)
       if resp.ok:
         for item in reversed(resp.json().get("result", [])):
           msg = item.get("message") or item.get("channel_post") or {}
@@ -147,7 +170,7 @@ def envoyer_message_telegram(token: str, entree_chat: str, texte: str) -> tuple[
     return False, "Lien / Chat ID Telegram manquant."
   url = f"https://api.telegram.org/bot{token.strip()}/sendMessage"
   try:
-    resp = requests.post(url, json={"chat_id": chat_id, "text": texte}, timeout=8)
+    resp = requests.post(url, json={"chat_id": chat_id, "text": texte}, timeout=6)
     if resp.ok:
       return True, "Envoyé"
     return False, f"Erreur Telegram ({resp.status_code}) : {resp.text}"
@@ -168,9 +191,9 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=5)
+@st.cache_data(ttl=2)
 def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
-  df_tmp = yf.download(symbole, period=periode, interval=intervalle, progress=False)
+  df_tmp = yf.download(symbole, period=periode, interval=intervalle, progress=False, threads=False)
   if df_tmp is None or df_tmp.empty:
     return pd.DataFrame()
   if isinstance(df_tmp.columns, pd.MultiIndex):
@@ -374,17 +397,17 @@ def detecter_patterns_retournement(df: pd.DataFrame, atr_v: float, prix_act: flo
   return {"principal": principal, "tous": patterns_trouves}
 
 
-st.sidebar.header("1. Or, Cryptos & ETF")
+st.sidebar.header("1. Actifs (Or, Cryptos, ETF)")
 liste_brute = st.sidebar.text_area(
-    "Actifs (ex: GC=F, BTC-USD, SOL-USD, SPY, QQQ, GLD)",
+    "Liste (séparés par virgule)",
     value="GC=F, BTC-USD, SOL-USD, SPY, QQQ, GLD",
-    height=78,
+    height=72,
 )
 tickers = [t.strip().upper() for t in liste_brute.split(",") if t.strip()]
 if not tickers:
   tickers = ["GC=F", "BTC-USD", "SPY"]
 
-actif_cible = st.sidebar.selectbox("Actif affiché en direct", options=tickers, index=0)
+actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
 
 horizon_choix = st.sidebar.selectbox(
     "Bougies",
@@ -418,21 +441,21 @@ if st.sidebar.button("Tester Telegram"):
   ok_t, msg_t = envoyer_message_telegram(
       telegram_token,
       telegram_lien_ou_id,
-      "✅ Telegram connecté à ton appli multi-actifs !",
+      "✅ Telegram connecté à ton appli de trading en direct !",
   )
   if ok_t:
     st.sidebar.success("Message envoyé sur Telegram !")
   else:
     st.sidebar.error(msg_t)
 
-st.sidebar.header("4. Direct rapide")
-auto_refresh_sec = st.sidebar.selectbox(
-    "Mise à jour auto",
-    options=[10, 20, 30, 0],
-    format_func=lambda x: "Pause" if x == 0 else f"Toutes les {x} sec",
+st.sidebar.header("4. Direct non-stop")
+vitesse_sec = st.sidebar.selectbox(
+    "Rythme d'actualisation",
+    options=[2, 5, 10, 0],
+    format_func=lambda x: "Pause" if x == 0 else f"Toutes les {x} sec (non-stop)",
     index=0,
 )
-if st.sidebar.button("Actualiser maintenant"):
+if st.sidebar.button("Actualiser"):
   st.cache_data.clear()
   st.rerun()
 
@@ -488,69 +511,21 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   }
 
 
-resultats = {}
-non_trouves = []
-for sym in tickers:
-  r = calculer_actif_auto(sym)
-  if r is None:
-    non_trouves.append(sym)
-  else:
-    resultats[sym] = r
-
-if non_trouves:
-  st.warning(f"Symboles non trouvés ou sans données : {', '.join(non_trouves)}")
-
-if not resultats:
-  st.error("Aucun actif valide. Vérifie tes codes (ex: GC=F, BTC-USD, SOL-USD, SPY).")
+# Charge d'abord l'actif sélectionné en priorité pour un affichage rapide
+cible_courante = calculer_actif_auto(actif_cible)
+if cible_courante is None:
+  st.error(f"Impossible de charger les bougies pour {actif_cible}.")
   st.stop()
 
-st.subheader("Suivi automatique en direct (Or, Cryptos & ETF)")
-lignes_resume = []
-for sym, d in resultats.items():
-  p = d["pat_info"]["principal"]
-  lignes_resume.append({
-      "Actif": sym,
-      "Prix": formater_prix(d["prix"]),
-      "Sens": p["direction"],
-      "Figure": p["nom"],
-      "Entrée auto": formater_prix(d["entree"]),
-      "Stop auto": formater_prix(d["stop"]),
-      "Limite auto": formater_prix(d["limite"]),
-      "Taille auto": round(d["qte"], 4),
-  })
-st.dataframe(pd.DataFrame(lignes_resume), use_container_width=True, hide_index=True)
-
-cible = actif_cible if actif_cible in resultats else next(iter(resultats.keys()))
-courant = resultats[cible]
-df_cible = courant["df"]
-pat_princ = courant["pat_info"]["principal"]
+df_cible = cible_courante["df"]
+pat_princ = cible_courante["pat_info"]["principal"]
 est_hausse = bool(pat_princ["est_hausse"])
-prix_act = courant["prix"]
-entree_auto = courant["entree"]
-stop_auto = courant["stop"]
-lim_auto = courant["limite"]
+prix_act = cible_courante["prix"]
+entree_auto = cible_courante["entree"]
+stop_auto = cible_courante["stop"]
+lim_auto = cible_courante["limite"]
 
-if telegram_actif:
-  if est_hausse:
-    pct_lim = ((prix_act - entree_auto) / max(lim_auto - entree_auto, 1e-9)) * 100.0
-    pct_stp = ((entree_auto - prix_act) / max(entree_auto - stop_auto, 1e-9)) * 100.0
-  else:
-    pct_lim = ((entree_auto - prix_act) / max(entree_auto - lim_auto, 1e-9)) * 100.0
-    pct_stp = ((prix_act - entree_auto) / max(stop_auto - entree_auto, 1e-9)) * 100.0
-
-  if pct_lim >= 75.0 or pct_stp >= 75.0:
-    etat_al = "LIMITE" if pct_lim >= pct_stp else "STOP"
-    cle_al = f"{cible}|{etat_al}|{round(entree_auto, 4)}|{round(stop_auto, 4)}|{round(lim_auto, 4)}"
-    if cle_al not in st.session_state.alertes_envoyees:
-      msg_al = (
-          f"⚡ Alerte {etat_al} auto sur {cible}\n"
-          f"Prix : {formater_prix(prix_act)}\n"
-          f"Entrée : {formater_prix(entree_auto)} | Stop : {formater_prix(stop_auto)} | Limite : {formater_prix(lim_auto)}"
-      )
-      ok_al, _ = envoyer_message_telegram(telegram_token, telegram_lien_ou_id, msg_al)
-      if ok_al:
-        st.session_state.alertes_envoyees.add(cle_al)
-        jouer_bip_alerte()
+st.markdown(f"### 📊 {actif_cible} — {formater_prix(prix_act)} ({df_cible.index[-1].strftime('%d/%m %H:%M:%S')})")
 
 tag_html = (
     f'<span class="tag-up">▲ {pat_princ["direction"]}</span>'
@@ -562,40 +537,24 @@ st.markdown(
     f"""
     <div class="box-signal">
       {tag_html}
-      <h3 style="margin:10px 0 6px 0;">{cible} — {pat_princ['nom']}</h3>
-      <p style="margin:0; color:#cbd5e1;">{pat_princ['explication']}</p>
+      <b>{pat_princ['nom']}</b> — <span style="color:#cbd5e1;">{pat_princ['explication']}</span>
       <div class="chips">
         <div class="chip">🎯 <b>Entrée auto :</b> {formater_prix(entree_auto)}</div>
         <div class="chip">🛑 <b>Stop auto :</b> {formater_prix(stop_auto)}</div>
         <div class="chip">✅ <b>Limite auto :</b> {formater_prix(lim_auto)}</div>
-        <div class="chip">🕒 <b>Heure :</b> {df_cible.index[-1].strftime("%d/%m %H:%M")}</div>
       </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-if st.button("✈️ Envoyer ce plan auto sur Telegram"):
-  msg_plan = (
-      f"📊 {cible} ({df_cible.index[-1].strftime('%d/%m %H:%M')})\n"
-      f"Sens : {pat_princ['direction']}\n"
-      f"Figure : {pat_princ['nom']}\n"
-      f"Entrée auto : {formater_prix(entree_auto)}\n"
-      f"Stop auto : {formater_prix(stop_auto)}\n"
-      f"Limite auto : {formater_prix(lim_auto)}"
-  )
-  ok_p, info_p = envoyer_message_telegram(telegram_token, telegram_lien_ou_id, msg_plan)
-  if ok_p:
-    st.success("Plan envoyé sur Telegram !")
-  else:
-    st.error(info_p)
-
 m1, m2, m3, m4 = st.columns(4)
-m1.metric("Prix auto", formater_prix(prix_act), delta=f"Entrée : {formater_prix(entree_auto)}", delta_color="off")
-m2.metric("Stop auto", formater_prix(stop_auto), delta=f"-{courant['risque_eur']:.2f} € max", delta_color="inverse")
-m3.metric("Limite auto", formater_prix(lim_auto), delta=f"+{courant['gain_eur']:.2f} € visés")
-m4.metric("Taille auto", f"{courant['qte']:.4f}", delta=f"Fonds : {reservoir:.2f} €", delta_color="off")
+m1.metric("Prix direct", formater_prix(prix_act), delta=f"Entrée : {formater_prix(entree_auto)}", delta_color="off")
+m2.metric("Stop auto", formater_prix(stop_auto), delta=f"-{cible_courante['risque_eur']:.2f} € max", delta_color="inverse")
+m3.metric("Limite auto", formater_prix(lim_auto), delta=f"+{cible_courante['gain_eur']:.2f} € visés")
+m4.metric("Taille auto", f"{cible_courante['qte']:.4f}", delta=f"Fonds : {reservoir:.2f} €", delta_color="off")
 
+# --- GRAPHIQUE BOUGIES EN DIRECT ---
 fig = make_subplots(
     rows=2,
     cols=1,
@@ -603,7 +562,7 @@ fig = make_subplots(
     vertical_spacing=0.07,
     row_heights=[0.76, 0.24],
     subplot_titles=(
-        f"{cible} ({cfg['intervalle']}) — {df_cible.index[-1].strftime('%d/%m/%Y %H:%M')} | Prix : {formater_prix(prix_act)}",
+        f"Bougies {actif_cible} ({cfg['intervalle']}) | Prix : {formater_prix(prix_act)}",
         "RSI (14)",
     ),
 )
@@ -724,20 +683,67 @@ fig.update_layout(
     template="plotly_dark",
     paper_bgcolor="#0b0f17",
     plot_bgcolor="#111827",
-    height=640,
+    height=560,
     xaxis_rangeslider_visible=False,
     hovermode="x unified",
     legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0),
 )
 st.plotly_chart(fig, use_container_width=True)
 
-with st.expander("Les 10 figures de retournement"):
-  st.write(
-      "- **Montée (Acheter)** : Double Bottom, Inverse Head & Shoulders, Falling Wedge, Triple Bottom, Rounding Bottom.\n"
-      "- **Descente (Vendre)** : Double Top, Head & Shoulders, Rising Wedge, Triple Top, Broadening Top."
+if st.button("✈️ Envoyer ce plan auto sur Telegram"):
+  msg_plan = (
+      f"📊 {actif_cible} ({df_cible.index[-1].strftime('%d/%m %H:%M')})\n"
+      f"Sens : {pat_princ['direction']}\n"
+      f"Figure : {pat_princ['nom']}\n"
+      f"Entrée auto : {formater_prix(entree_auto)}\n"
+      f"Stop auto : {formater_prix(stop_auto)}\n"
+      f"Limite auto : {formater_prix(lim_auto)}"
   )
+  ok_p, info_p = envoyer_message_telegram(telegram_token, telegram_lien_ou_id, msg_plan)
+  if ok_p:
+    st.success("Plan envoyé sur Telegram !")
+  else:
+    st.error(info_p)
 
-if auto_refresh_sec > 0:
-  time.sleep(auto_refresh_sec)
-  st.cache_data.clear()
-  st.rerun()
+if telegram_actif:
+  if est_hausse:
+    pct_lim = ((prix_act - entree_auto) / max(lim_auto - entree_auto, 1e-9)) * 100.0
+    pct_stp = ((entree_auto - prix_act) / max(entree_auto - stop_auto, 1e-9)) * 100.0
+  else:
+    pct_lim = ((entree_auto - prix_act) / max(entree_auto - lim_auto, 1e-9)) * 100.0
+    pct_stp = ((prix_act - entree_auto) / max(stop_auto - entree_auto, 1e-9)) * 100.0
+
+  if pct_lim >= 75.0 or pct_stp >= 75.0:
+    etat_al = "LIMITE" if pct_lim >= pct_stp else "STOP"
+    cle_al = f"{actif_cible}|{etat_al}|{round(entree_auto, 4)}|{round(stop_auto, 4)}|{round(lim_auto, 4)}"
+    if cle_al not in st.session_state.alertes_envoyees:
+      msg_al = (
+          f"⚡ Alerte {etat_al} auto sur {actif_cible}\n"
+          f"Prix : {formater_prix(prix_act)}\n"
+          f"Entrée : {formater_prix(entree_auto)} | Stop : {formater_prix(stop_auto)} | Limite : {formater_prix(lim_auto)}"
+      )
+      ok_al, _ = envoyer_message_telegram(telegram_token, telegram_lien_ou_id, msg_al)
+      if ok_al:
+        st.session_state.alertes_envoyees.add(cle_al)
+        jouer_bip_alerte()
+
+# Tableau des autres actifs en bas (ne cache plus le graphique sur mobile)
+with st.expander("Autres actifs (Or, Cryptos, ETF)", expanded=False):
+  lignes_autres = []
+  for sym in tickers:
+    d = cible_courante if sym == actif_cible else calculer_actif_auto(sym)
+    if d is not None:
+      p = d["pat_info"]["principal"]
+      lignes_autres.append({
+          "Actif": sym,
+          "Prix": formater_prix(d["prix"]),
+          "Sens": p["direction"],
+          "Figure": p["nom"],
+          "Entrée": formater_prix(d["entree"]),
+          "Stop": formater_prix(d["stop"]),
+          "Limite": formater_prix(d["limite"]),
+      })
+  if lignes_autres:
+    st.dataframe(pd.DataFrame(lignes_autres), use_container_width=True, hide_index=True)
+
+rafraichissement_continu_js(vitesse_sec)s
