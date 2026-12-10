@@ -504,7 +504,6 @@ if not resultats:
   st.error("Aucun actif valide. Vérifie tes codes (ex: GC=F, BTC-USD, SOL-USD, SPY).")
   st.stop()
 
-# Tableau de suivi auto de tous les actifs (Or, Cryptos, ETF)
 st.subheader("Suivi automatique en direct (Or, Cryptos & ETF)")
 lignes_resume = []
 for sym, d in resultats.items():
