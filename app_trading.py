@@ -1,5 +1,4 @@
 from datetime import datetime, time
-import time as pytime
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -7,6 +6,7 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
+import streamlit.components.v1 as components
 from ta.momentum import RSIIndicator
 from ta.trend import EMAIndicator
 from ta.volatility import AverageTrueRange
@@ -166,36 +166,8 @@ if "plans_actifs" not in st.session_state:
   st.session_state.plans_actifs = {}
 if "dernier_df_valide" not in st.session_state:
   st.session_state.dernier_df_valide = {}
-
-
-def lire_float_url(cle: str, defaut: float = 0.0) -> float:
-  try:
-    val = st.query_params.get(cle)
-    if val is None:
-      return defaut
-    return float(str(val).replace(",", "."))
-  except Exception:
-    return defaut
-
-
-if "ecarts_par_actif" not in st.session_state:
-  st.session_state.ecarts_par_actif = {
-      "GC=F": lire_float_url("off_gc", 0.0),
-      "BTC-USD": lire_float_url("off_btc", 0.0),
-      "BZ=F": lire_float_url("off_bz", 0.0),
-  }
-
-
-def sauvegarder_ecarts_dans_url() -> None:
-  st.query_params["off_gc"] = (
-      f"{float(st.session_state.ecarts_par_actif.get('GC=F', 0.0)):.4f}"
-  )
-  st.query_params["off_btc"] = (
-      f"{float(st.session_state.ecarts_par_actif.get('BTC-USD', 0.0)):.4f}"
-  )
-  st.query_params["off_bz"] = (
-      f"{float(st.session_state.ecarts_par_actif.get('BZ=F', 0.0)):.4f}"
-  )
+if "zoom_pause_active" not in st.session_state:
+  st.session_state.zoom_pause_active = False
 
 
 def maintenant_paris() -> datetime:
@@ -226,7 +198,7 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
     return {
         "ouvert": True,
         "label": "OUVERT H24 — 7j/7 (Flux crypto continu)",
-        "detail": "Marché crypto actif dès qu'il y a internet, même le week-end.",
+        "detail": "Marché crypto actif en permanence dès qu'il y a internet.",
     }
 
   if cat in {"or", "petrole"}:
@@ -281,7 +253,7 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=0.5)
+@st.cache_data(ttl=1.5)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
 ) -> pd.DataFrame:
@@ -574,11 +546,17 @@ config_horizon = {
     "1d (swing)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.10},
 }
 
-st.sidebar.header("1. Les 3 actifs & Prix réel courtier")
-tickers = ["GC=F", "BTC-USD", "BZ=F"]
-actif_cible = st.sidebar.selectbox(
-    "Actif affiché à l'écran", options=tickers, index=0
+st.sidebar.header("1. Actifs en live")
+liste_brute = st.sidebar.text_area(
+    "Liste (séparés par virgule)",
+    value="GC=F, BTC-USD, BZ=F, SOL-USD, SPY, QQQ",
+    height=72,
 )
+tickers = [t.strip().upper() for t in liste_brute.split(",") if t.strip()]
+if not tickers:
+  tickers = ["GC=F", "BTC-USD", "BZ=F"]
+
+actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
 
 horizon_choix = st.sidebar.selectbox(
     "Bougies",
@@ -586,57 +564,6 @@ horizon_choix = st.sidebar.selectbox(
     index=0,
 )
 cfg = config_horizon[horizon_choix]
-
-df_brut_cible = charger_donnees(actif_cible, cfg["periode"], cfg["intervalle"])
-prix_brut_courant = (
-    float(df_brut_cible["Close"].iloc[-1]) if not df_brut_cible.empty else 0.0
-)
-
-cle_champ_courtier = f"champ_prix_courtier_{actif_cible}"
-ecart_actuel_actif = float(st.session_state.ecarts_par_actif.get(actif_cible, 0.0))
-
-if cle_champ_courtier not in st.session_state:
-  st.session_state[cle_champ_courtier] = (
-      round(prix_brut_courant + ecart_actuel_actif, 2)
-      if prix_brut_courant > 0
-      else 0.0
-  )
-
-
-def synchroniser_ecart_courtier() -> None:
-  val_saisie = float(st.session_state.get(cle_champ_courtier, 0.0))
-  if prix_brut_courant > 0 and val_saisie > 0:
-    st.session_state.ecarts_par_actif[actif_cible] = float(
-        val_saisie - prix_brut_courant
-    )
-    sauvegarder_ecarts_dans_url()
-    st.session_state.plans_actifs.clear()
-
-
-st.sidebar.number_input(
-    f"Prix réel courtier ({actif_cible})",
-    step=0.01,
-    format="%.2f",
-    key=cle_champ_courtier,
-    on_change=synchroniser_ecart_courtier,
-)
-
-if st.sidebar.button("Appliquer ce prix réel en live"):
-  synchroniser_ecart_courtier()
-  st.rerun()
-
-if ecart_actuel_actif != 0.0:
-  st.sidebar.caption(
-      f"Écart conservé sur {actif_cible} : {ecart_actuel_actif:+.2f} (suit en"
-      " live dans le lien)"
-  )
-  if st.sidebar.button("Réinitialiser l'écart"):
-    st.session_state.ecarts_par_actif[actif_cible] = 0.0
-    sauvegarder_ecarts_dans_url()
-    if prix_brut_courant > 0:
-      st.session_state[cle_champ_courtier] = round(prix_brut_courant, 2)
-    st.session_state.plans_actifs.clear()
-    st.rerun()
 
 bloquer_si_ferme = st.sidebar.checkbox(
     "Alerter automatiquement quand le marché est fermé", value=True
@@ -659,33 +586,33 @@ risque_pct = st.sidebar.slider(
     "Risque / trade (%)", min_value=0.5, max_value=10.0, value=1.5, step=0.5
 )
 
-st.sidebar.header("3. Flux automatique H24 7j/7")
+st.sidebar.header("3. Flux direct & Zoom")
 vitesse_sec = st.sidebar.selectbox(
-    "Mode auto sans intervention",
-    options=[2.0, 1.0, 5.0, 0.0],
+    "Mise à jour automatique",
+    options=[5.0, 10.0, 2.0, 0.0],
     format_func=lambda x: (
-        "Pause manuelle" if x == 0.0 else f"Auto H24 : toutes les {x:g} sec"
+        "Pause manuelle (zoom libre)"
+        if x == 0.0
+        else f"Direct auto : toutes les {x:g} sec"
     ),
     index=0,
 )
-if st.sidebar.button("Actualiser"):
+
+col_z1, col_z2 = st.sidebar.columns(2)
+if col_z1.button("🔍 Zoom / Pause"):
+  st.session_state.zoom_pause_active = not st.session_state.zoom_pause_active
+  st.rerun()
+if col_z2.button("Actualiser"):
   st.cache_data.clear()
   st.rerun()
 
 
 def calculer_actif_auto(symbole: str) -> dict | None:
-  offset = float(st.session_state.ecarts_par_actif.get(symbole, 0.0))
-
-  df_tmp = charger_donnees(symbole, cfg["periode"], cfg["intervalle"])
-  if df_tmp.empty or len(df_tmp) < 30:
+  df_out = charger_donnees(symbole, cfg["periode"], cfg["intervalle"])
+  if df_out is None or df_out.empty or len(df_out) < 30:
     return None
 
-  df_out = df_tmp.copy()
-  if offset != 0.0:
-    for col in ["Open", "High", "Low", "Close"]:
-      if col in df_out.columns:
-        df_out[col] = df_out[col] + offset
-
+  df_out = df_out.copy()
   close_s = df_out["Close"]
   high_s = df_out["High"]
   low_s = df_out["Low"]
@@ -706,7 +633,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       else prix_v * 0.008
   )
 
-  cle_plan = f"{symbole}|{cfg['intervalle']}|{round(offset, 4)}"
+  cle_plan = f"{symbole}|{cfg['intervalle']}"
   plan_existant = st.session_state.plans_actifs.get(cle_plan)
   sens_prec = (
       bool(plan_existant["est_hausse"]) if plan_existant is not None else None
@@ -925,7 +852,6 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   return {
       "df": df_out,
       "prix": prix_v,
-      "offset": offset,
       "entree": entree_v,
       "tp1": tp1_v,
       "tp2": tp2_v,
@@ -975,8 +901,12 @@ rsi_valeur = (
     float(liq_info["rsi_act"]) if pd.notna(liq_info["rsi_act"]) else 50.0
 )
 heure_exacte = heure_paris_maintenant()
+
+auto_actif_reel = (vitesse_sec > 0) and (not st.session_state.zoom_pause_active)
 etat_flux_txt = (
-    f"AUTO {vitesse_sec:g}s ACTIF" if vitesse_sec > 0 else "PAUSE MANUELLE"
+    "ZOOM / PAUSE ACTIF"
+    if st.session_state.zoom_pause_active
+    else (f"DIRECT {vitesse_sec:g}s" if vitesse_sec > 0 else "PAUSE MANUELLE")
 )
 
 if rsi_valeur >= 70:
@@ -988,7 +918,6 @@ else:
 
 st.markdown(
     f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
-    f"<span style='font-size:0.85rem;color:#94a3b8;'>(écart : {cible_courante['offset']:+.2f})</span> "
     f"| 🕒 {heure_exacte} "
     f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
     unsafe_allow_html=True,
@@ -1386,12 +1315,28 @@ fig.update_layout(
     height=600,
     xaxis_rangeslider_visible=False,
     hovermode="x unified",
+    uirevision=f"{actif_cible}_{horizon_choix}",
     legend=dict(
         orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0
     ),
 )
 st.plotly_chart(fig, use_container_width=True)
 
-if vitesse_sec > 0:
-  pytime.sleep(float(vitesse_sec))
-  st.rerun()
+if auto_actif_reel:
+  ms = int(float(vitesse_sec) * 1000)
+  components.html(
+      f"""
+      <script>
+        setTimeout(function() {{
+          const doc = window.parent.document;
+          const btns = Array.from(doc.querySelectorAll('button'));
+          const actBtn = btns.find(b => b.innerText && b.innerText.includes('Actualiser'));
+          if (actBtn) {{
+            actBtn.click();
+          }}
+        }}, {ms});
+      </script>
+      """,
+      height=0,
+      width=0,
+  )
