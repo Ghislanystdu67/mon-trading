@@ -253,7 +253,7 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=0.5)
+@st.cache_data(ttl=0.2)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
 ) -> pd.DataFrame:
@@ -589,7 +589,7 @@ risque_pct = st.sidebar.slider(
 st.sidebar.header("3. Flux direct & Zoom")
 vitesse_sec = st.sidebar.selectbox(
     "Mise à jour automatique",
-    options=[2.0, 5.0, 10.0, 0.0],
+    options=[0.5, 2.0, 5.0, 10.0, 0.0],
     format_func=lambda x: (
         "Pause manuelle (zoom libre)"
         if x == 0.0
