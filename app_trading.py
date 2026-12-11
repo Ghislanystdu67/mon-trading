@@ -168,6 +168,8 @@ if "dernier_df_valide" not in st.session_state:
   st.session_state.dernier_df_valide = {}
 if "zoom_pause_active" not in st.session_state:
   st.session_state.zoom_pause_active = False
+if "ecarts_courtier" not in st.session_state:
+  st.session_state.ecarts_courtier = {}
 
 
 def maintenant_paris() -> datetime:
@@ -546,7 +548,7 @@ config_horizon = {
     "1d (swing)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.10},
 }
 
-st.sidebar.header("1. Actifs & Prix live")
+st.sidebar.header("1. Actifs & Prix courtier")
 liste_brute = st.sidebar.text_area(
     "Liste (séparés par virgule)",
     value="GC=F, BTC-USD, BZ=F, SOL-USD, SPY, QQQ",
@@ -564,6 +566,43 @@ horizon_choix = st.sidebar.selectbox(
     index=0,
 )
 cfg = config_horizon[horizon_choix]
+
+df_brut_init = charger_donnees(actif_cible, cfg["periode"], cfg["intervalle"])
+prix_brut_init = (
+    float(df_brut_init["Close"].iloc[-1]) if not df_brut_init.empty else 0.0
+)
+ecart_actif = float(st.session_state.ecarts_courtier.get(actif_cible, 0.0))
+prix_aff_init = (
+    round(prix_brut_init + ecart_actif, 2) if prix_brut_init > 0 else 0.0
+)
+
+cle_input = f"prix_courtier_{actif_cible}"
+if cle_input not in st.session_state:
+  st.session_state[cle_input] = prix_aff_init
+
+
+def maj_ecart_courtier() -> None:
+  saisie = float(st.session_state.get(cle_input, 0.0))
+  if prix_brut_init > 0 and saisie > 0:
+    st.session_state.ecarts_courtier[actif_cible] = float(
+        saisie - prix_brut_init
+    )
+    st.session_state.plans_actifs.clear()
+
+
+st.sidebar.number_input(
+    f"Prix courtier exact ({actif_cible})",
+    step=0.01,
+    format="%.2f",
+    key=cle_input,
+    on_change=maj_ecart_courtier,
+)
+if ecart_actif != 0.0 and st.sidebar.button("Aligner sur le flux brut"):
+  st.session_state.ecarts_courtier.pop(actif_cible, None)
+  if prix_brut_init > 0:
+    st.session_state[cle_input] = round(prix_brut_init, 2)
+  st.session_state.plans_actifs.clear()
+  st.rerun()
 
 bloquer_si_ferme = st.sidebar.checkbox(
     "Alerter automatiquement quand le marché est fermé", value=True
@@ -612,7 +651,13 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   if df_base is None or df_base.empty or len(df_base) < 30:
     return None
 
+  offset = float(st.session_state.ecarts_courtier.get(symbole, 0.0))
   df_out = df_base.copy()
+  if offset != 0.0:
+    for col in ["Open", "High", "Low", "Close"]:
+      if col in df_out.columns:
+        df_out[col] = df_out[col] + offset
+
   close_s = df_out["Close"]
   high_s = df_out["High"]
   low_s = df_out["Low"]
@@ -633,7 +678,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       else prix_v * 0.008
   )
 
-  cle_plan = f"{symbole}|{cfg['intervalle']}"
+  cle_plan = f"{symbole}|{cfg['intervalle']}|{round(offset, 4)}"
   plan_existant = st.session_state.plans_actifs.get(cle_plan)
   sens_prec = (
       bool(plan_existant["est_hausse"]) if plan_existant is not None else None
