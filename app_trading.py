@@ -296,6 +296,7 @@ def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame
 def evaluer_3_bougies_persistant(
     df: pd.DataFrame,
     sens_brut: bool,
+    retournement_rapide: bool,
     ema_rapide: float,
     ema_lente: float,
     rsi_val: float,
@@ -319,10 +320,13 @@ def evaluer_3_bougies_persistant(
 
   trois_validees = validees >= 3
 
+  if retournement_rapide:
+    return sens_brut, validees, trois_validees
+
   if filtre_rsi_tendance and not trois_validees:
-    if sens_brut and not (ema_rapide >= ema_lente and rsi_val >= 45.0):
+    if sens_brut and not (ema_rapide >= ema_lente and rsi_val >= 44.0):
       return False, validees, False
-    if not sens_brut and not (ema_rapide <= ema_lente and rsi_val <= 55.0):
+    if not sens_brut and not (ema_rapide <= ema_lente and rsi_val <= 56.0):
       return True, validees, False
 
   if verrou_3_bougies and not trois_validees and len(df) >= 7:
@@ -334,16 +338,22 @@ def evaluer_3_bougies_persistant(
   return sens_brut, validees, trois_validees
 
 
+def est_bsl_franchi(niveau: float, prix_act: float, haut_recent: float) -> bool:
+  return bool(prix_act >= niveau or haut_recent >= niveau)
+
+
+def est_ssl_franchi(niveau: float, prix_act: float, bas_recent: float) -> bool:
+  return bool(prix_act <= niveau or bas_recent <= niveau)
+
+
 def formater_statut_bsl(niveau: float, prix_act: float, haut_recent: float) -> str:
-  franchie = prix_act >= niveau or haut_recent >= niveau
-  if franchie:
+  if est_bsl_franchi(niveau, prix_act, haut_recent):
     return f'<span class="badge-vert">{formater_prix(niveau)} (FRANCHI ✓)</span>'
   return f'<span class="badge-rouge">{formater_prix(niveau)} (PAS ENCORE ATTEINT)</span>'
 
 
 def formater_statut_ssl(niveau: float, prix_act: float, bas_recent: float) -> str:
-  franchie = prix_act <= niveau or bas_recent <= niveau
-  if franchie:
+  if est_ssl_franchi(niveau, prix_act, bas_recent):
     return f'<span class="badge-rouge">{formater_prix(niveau)} (CASSÉ / FRANCHI)</span>'
   return f'<span class="badge-vert">{formater_prix(niveau)} (PAS ENCORE ATTEINT)</span>'
 
@@ -398,22 +408,15 @@ def calculer_liquidite_et_structure(
     last_s = ssl_3[-1] if ssl_3 else prix_act
     ssl_3.append(max(0.0001, last_s - pas_base * (0.75 + 0.45 * len(ssl_3))))
 
-  derniers_closes = closes[-5:]
-  derniers_opens = opens[-5:]
-  bougies_vertes_recentes = int(np.sum(derniers_closes >= derniers_opens))
-  pente_courte = float(closes[-1] - closes[-4]) if n >= 4 else 0.0
-  dernier_haut_court = float(np.max(highs[-5:-1])) if n >= 5 else float(highs[-1])
+  derniers_closes = closes[-4:] if n >= 4 else closes
+  derniers_opens = opens[-4:] if n >= 4 else opens
+  bougies_vertes_4 = int(np.sum(derniers_closes >= derniers_opens))
+  pente_3 = float(closes[-1] - closes[-3]) if n >= 3 else 0.0
+  dernier_haut_3 = float(np.max(highs[-4:-1])) if n >= 4 else float(highs[-1])
+  dernier_bas_3 = float(np.min(lows[-4:-1])) if n >= 4 else float(lows[-1])
 
-  rebond_haussier = (
-      bougies_vertes_recentes >= 3
-      and pente_courte > 0
-      and float(closes[-1]) >= dernier_haut_court
-  )
-  chute_baissiere = (
-      bougies_vertes_recentes <= 1
-      and pente_courte < 0
-      and float(closes[-1]) <= float(np.min(lows[-5:-1]))
-  )
+  cassure_hausse = float(closes[-1]) > dernier_haut_3 and pente_3 > 0
+  cassure_baisse = float(closes[-1]) < dernier_bas_3 and pente_3 < 0
 
   ema_court = float(
       EMAIndicator(close=df["Close"], window=9).ema_indicator().iloc[-1]
@@ -421,26 +424,37 @@ def calculer_liquidite_et_structure(
   ema_21 = float(
       EMAIndicator(close=df["Close"], window=21).ema_indicator().iloc[-1]
   )
-  rsi_act = float(RSIIndicator(close=df["Close"], window=14).rsi().iloc[-1])
+  rsi_series = RSIIndicator(close=df["Close"], window=14).rsi()
+  rsi_act = float(rsi_series.iloc[-1])
+  rsi_prev = float(rsi_series.iloc[-2]) if len(rsi_series) >= 2 else rsi_act
+  delta_rsi = rsi_act - rsi_prev
 
-  if rebond_haussier or (ema_court > ema_21 and pente_courte > 0 and rsi_act >= 42.0):
+  retournement_rapide = bool(
+      cassure_hausse
+      or cassure_baisse
+      or (bougies_vertes_4 >= 3 and delta_rsi > 2.5 and pente_3 > 0)
+      or (bougies_vertes_4 <= 1 and delta_rsi < -2.5 and pente_3 < 0)
+  )
+
+  if cassure_hausse or (pente_3 > 0 and ema_court >= ema_21 * 0.999 and rsi_act >= 44.0):
     sens_brut = True
-    structure_txt = "Rebond haussier sur les petites bougies (reprise en cours)"
-  elif chute_baissiere or (ema_court < ema_21 and pente_courte < 0 and rsi_act <= 52.0):
+    structure_txt = "Accélération haussière sur les dernières bougies → vers BSL / TP"
+  elif cassure_baisse or (pente_3 < 0 and ema_court <= ema_21 * 1.001 and rsi_act <= 56.0):
     sens_brut = False
-    structure_txt = "Pression baissière sur les petites bougies"
+    structure_txt = "Accélération baissière sur les dernières bougies → vers SSL / TP"
   else:
-    sens_brut = bool(ema_court >= ema_21)
+    sens_brut = bool(pente_3 >= 0)
     structure_txt = (
-        "Reprise courte (EMA 9 > EMA 21)"
+        "Reprise courte en cours (surveillance résistance BSL)"
         if sens_brut
-        else "Repli court (EMA 9 < EMA 21)"
+        else "Repli court en cours (surveillance support SSL)"
     )
 
   return {
       "bsl": bsl_3,
       "ssl": ssl_3,
       "sens_brut": sens_brut,
+      "retournement_rapide": retournement_rapide,
       "ema_21": ema_court,
       "ema_50": ema_21,
       "rsi_act": rsi_act,
@@ -491,7 +505,7 @@ simuler_3_3 = st.sidebar.checkbox(
 horizon_choix = st.sidebar.selectbox(
     "Bougies",
     options=["15m (rapide)", "1h (moyen)", "1d (swing)"],
-    index=1,
+    index=0,
 )
 config_horizon = {
     "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 0.85},
@@ -566,6 +580,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   hausse_b, bougies_validees, trois_validees = evaluer_3_bougies_persistant(
       df_out,
       liq["sens_brut"],
+      liq["retournement_rapide"],
       liq["ema_21"],
       liq["ema_50"],
       liq["rsi_act"],
@@ -582,7 +597,6 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   cle_plan = f"{symbole}|{cfg['intervalle']}|{round(offset, 4)}"
   plan_existant = st.session_state.plans_actifs.get(cle_plan)
 
-  # Vérifie si TP3 du plan existant est franchi
   tp3_franchi_plan = False
   if plan_existant is not None:
     if plan_existant["est_hausse"]:
@@ -590,7 +604,6 @@ def calculer_actif_auto(symbole: str) -> dict | None:
     else:
       tp3_franchi_plan = prix_v <= plan_existant["tp3"] or liq["bas_recent"] <= plan_existant["tp3"]
 
-  # Garde l'affichage de départ tant que TP3 n'est pas franchi (et même sens)
   if plan_existant is not None and not tp3_franchi_plan and plan_existant["est_hausse"] == hausse_b:
     entree_v = plan_existant["entree"]
     tp1_v = plan_existant["tp1"]
@@ -632,9 +645,19 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   if hausse_b:
     invalidation_touchee = prix_v <= stop_v
     invalidation_proche = (not invalidation_touchee) and (prix_v <= stop_v + marge_alerte)
+    scenarios = [
+        f"Scénario 1 (Principal BUY) : montée vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
+        f"Scénario 2 (Continuation BSL) : cassure nette au-dessus de BSL1 ({formater_prix(bsl[0])}) pour accélérer la hausse.",
+        f"Scénario 3 (Retournement / Invalidation) : passage sous {formater_prix(stop_v)} → scénario BUY annulé, passer en observation/SELL.",
+    ]
   else:
     invalidation_touchee = prix_v >= stop_v
     invalidation_proche = (not invalidation_touchee) and (prix_v >= stop_v - marge_alerte)
+    scenarios = [
+        f"Scénario 1 (Principal SELL) : baisse vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
+        f"Scénario 2 (Continuation SSL) : cassure nette sous SSL1 ({formater_prix(ssl[0])}) pour accélérer la baisse.",
+        f"Scénario 3 (Retournement / Invalidation) : reprise au-dessus de {formater_prix(stop_v)} → scénario SELL annulé, passer en observation/BUY.",
+    ]
 
   if invalidation_touchee:
     invalidation_txt = (
@@ -675,6 +698,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       "tp3_franchi": tp3_franchi_plan,
       "bougies_validees": bougies_validees,
       "trois_validees": trois_validees,
+      "scenarios": scenarios,
       "liq": liq,
   }
 
@@ -809,12 +833,16 @@ bsl_html = " | ".join(
 ssl_html = " | ".join(
     formater_statut_ssl(x, prix_act, liq_info["bas_recent"]) for x in liq_info["ssl"]
 )
+scenarios_html = "<br/>".join(f"• {s}" for s in cible_courante["scenarios"])
+
 st.markdown(
     f"""
     <div class="box-liq">
       💧 <b>Liquidity Map (Vert / Rouge selon franchissement)</b><br/>
       🔴 <b>BSL (au-dessus) :</b> {bsl_html}<br/>
-      🟢 <b>SSL (en dessous) :</b> {ssl_html}
+      🟢 <b>SSL (en dessous) :</b> {ssl_html}<br/><br/>
+      🧭 <b>Scénarios possibles</b><br/>
+      {scenarios_html}
     </div>
     """,
     unsafe_allow_html=True,
@@ -876,7 +904,7 @@ fig.add_trace(
     go.Scatter(
         x=df_cible.index,
         y=df_cible["EMA_21"],
-        name="EMA 21",
+        name="EMA 9",
         line=dict(width=1.5, color="#38bdf8"),
     ),
     row=1,
@@ -886,12 +914,41 @@ fig.add_trace(
     go.Scatter(
         x=df_cible.index,
         y=df_cible["EMA_50"],
-        name="EMA 50",
+        name="EMA 21",
         line=dict(width=1.5, color="#f59e0b"),
     ),
     row=1,
     col=1,
 )
+
+# Affichage des BSL et SSL sur le graphique en vert (franchi/ok) ou rouge (non atteint/cassé)
+for idx_b, b_lv in enumerate(liq_info["bsl"], start=1):
+  fr_b = est_bsl_franchi(b_lv, prix_act, liq_info["haut_recent"])
+  col_b = "#34d399" if fr_b else "#f87171"
+  lbl_b = f"BSL{idx_b} {formater_prix(b_lv)} ({'FRANCHI' if fr_b else 'NON ATTEINT'})"
+  fig.add_hline(
+      y=b_lv,
+      line_dash="dot",
+      line_color=col_b,
+      annotation_text=lbl_b,
+      annotation_position="top right",
+      row=1,
+      col=1,
+  )
+
+for idx_s, s_lv in enumerate(liq_info["ssl"], start=1):
+  fr_s = est_ssl_franchi(s_lv, prix_act, liq_info["bas_recent"])
+  col_s = "#f87171" if fr_s else "#34d399"
+  lbl_s = f"SSL{idx_s} {formater_prix(s_lv)} ({'CASSÉ' if fr_s else 'NON ATTEINT'})"
+  fig.add_hline(
+      y=s_lv,
+      line_dash="dot",
+      line_color=col_s,
+      annotation_text=lbl_s,
+      annotation_position="bottom right",
+      row=1,
+      col=1,
+  )
 
 couleur_sens = "#34d399" if est_hausse else "#f87171"
 offset_fin = (
