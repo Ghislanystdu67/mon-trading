@@ -333,9 +333,9 @@ def evaluer_3_bougies_persistant(
     return sens_brut, validees, trois_validees
 
   if filtre_rsi_tendance and not trois_validees:
-    if sens_brut and not (ema_rapide >= ema_lente and rsi_val >= 44.0):
+    if sens_brut and not (ema_rapide >= ema_lente and rsi_val >= 35.0):
       return False, validees, False
-    if not sens_brut and not (ema_rapide <= ema_lente and rsi_val <= 56.0):
+    if not sens_brut and not (ema_rapide <= ema_lente and rsi_val <= 65.0):
       return True, validees, False
 
   if verrou_3_bougies and not trois_validees and len(df) >= 7:
@@ -445,36 +445,43 @@ def calculer_liquidite_et_structure(
       or (bougies_vertes_4 <= 1 and delta_rsi < -2.5 and pente_3 < 0)
   )
 
+  # La poussée des bougies et les cassures pèsent davantage qu'un RSI extrême isolé
   score_hausse = 0
   if pente_3 > 0:
-    score_hausse += 1
+    score_hausse += 2
   if bougies_vertes_4 >= 3:
-    score_hausse += 1
+    score_hausse += 2
+  if cassure_hausse:
+    score_hausse += 2
   if ema_court >= ema_21:
     score_hausse += 1
   if rsi_act >= 50:
     score_hausse += 1
-  if cassure_hausse:
-    score_hausse += 1
 
   score_baisse = 0
   if pente_3 < 0:
-    score_baisse += 1
+    score_baisse += 2
   if bougies_vertes_4 <= 1:
-    score_baisse += 1
+    score_baisse += 2
+  if cassure_baisse:
+    score_baisse += 2
   if ema_court <= ema_21:
     score_baisse += 1
   if rsi_act <= 50:
     score_baisse += 1
-  if cassure_baisse:
-    score_baisse += 1
 
-  if cassure_hausse or (pente_3 > 0 and ema_court >= ema_21 * 0.999 and rsi_act >= 44.0):
-    sens_brut = True
-    structure_txt = "Accélération haussière sur les dernières bougies → vers BSL / TP"
-  elif cassure_baisse or (pente_3 < 0 and ema_court <= ema_21 * 1.001 and rsi_act <= 56.0):
+  if cassure_baisse or (pente_3 < 0 and bougies_vertes_4 <= 1):
     sens_brut = False
-    structure_txt = "Accélération baissière sur les dernières bougies → vers SSL / TP"
+    structure_txt = "Poussée baissière prioritaire sur les bougies → vers SSL / TP"
+  elif cassure_hausse or (pente_3 > 0 and bougies_vertes_4 >= 3):
+    sens_brut = True
+    structure_txt = "Poussée haussière prioritaire sur les bougies → vers BSL / TP"
+  elif pente_3 < 0 and ema_court <= ema_21 * 1.001:
+    sens_brut = False
+    structure_txt = "Baisse prioritaire sur les bougies (malgré RSI bas)"
+  elif pente_3 > 0 and ema_court >= ema_21 * 0.999:
+    sens_brut = True
+    structure_txt = "Hausse prioritaire sur les bougies (malgré RSI haut)"
   else:
     sens_brut = bool(score_hausse >= score_baisse)
     structure_txt = (
@@ -680,28 +687,28 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   if hausse_b:
     invalidation_touchee = prix_v <= stop_v
     invalidation_proche = (not invalidation_touchee) and (prix_v <= stop_v + marge_alerte)
-    proba_fav = min(92, max(52, 50 + liq["score_hausse"] * 8 + (10 if trois_validees else 0)))
+    proba_fav = min(92, max(55, 52 + liq["score_hausse"] * 4 + (8 if trois_validees else 0)))
     scenario_favori = (
         f"HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)} / TP2 {formater_prix(tp2_v)} "
         f"(indice favorable : {proba_fav}%)"
     )
     scenarios = [
-        f"Scénario 1 (Principal BUY) : montée vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
+        f"Scénario 1 (Favorisé BUY) : poursuite vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
         f"Scénario 2 (Continuation BSL) : cassure nette au-dessus de BSL1 ({formater_prix(bsl[0])}) pour accélérer la hausse.",
-        f"Scénario 3 (Retournement / Invalidation) : passage sous {formater_prix(stop_v)} → scénario BUY annulé, passer en observation/SELL.",
+        f"Scénario 3 (Alternatif / Invalidation) : passage sous {formater_prix(stop_v)} → scénario BUY annulé, passer en observation/SELL.",
     ]
   else:
     invalidation_touchee = prix_v >= stop_v
     invalidation_proche = (not invalidation_touchee) and (prix_v >= stop_v - marge_alerte)
-    proba_fav = min(92, max(52, 50 + liq["score_baisse"] * 8 + (10 if trois_validees else 0)))
+    proba_fav = min(92, max(55, 52 + liq["score_baisse"] * 4 + (8 if trois_validees else 0)))
     scenario_favori = (
         f"BAISSE (SELL) vers TP1 {formater_prix(tp1_v)} / TP2 {formater_prix(tp2_v)} "
         f"(indice favorable : {proba_fav}%)"
     )
     scenarios = [
-        f"Scénario 1 (Principal SELL) : baisse vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
+        f"Scénario 1 (Favorisé SELL) : poursuite vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
         f"Scénario 2 (Continuation SSL) : cassure nette sous SSL1 ({formater_prix(ssl[0])}) pour accélérer la baisse.",
-        f"Scénario 3 (Retournement / Invalidation) : reprise au-dessus de {formater_prix(stop_v)} → scénario SELL annulé, passer en observation/BUY.",
+        f"Scénario 3 (Alternatif / Invalidation) : reprise au-dessus de {formater_prix(stop_v)} → scénario SELL annulé, passer en observation/BUY.",
     ]
 
   if invalidation_touchee:
