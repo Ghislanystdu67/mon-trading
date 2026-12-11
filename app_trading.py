@@ -1,4 +1,5 @@
 from datetime import datetime, time
+import time as pytime
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -6,7 +7,6 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
-import streamlit.components.v1 as components
 from ta.momentum import RSIIndicator
 from ta.trend import EMAIndicator
 from ta.volatility import AverageTrueRange
@@ -187,9 +187,15 @@ if "ecarts_par_actif" not in st.session_state:
 
 
 def sauvegarder_ecarts_dans_url() -> None:
-  st.query_params["off_gc"] = f"{float(st.session_state.ecarts_par_actif.get('GC=F', 0.0)):.4f}"
-  st.query_params["off_btc"] = f"{float(st.session_state.ecarts_par_actif.get('BTC-USD', 0.0)):.4f}"
-  st.query_params["off_bz"] = f"{float(st.session_state.ecarts_par_actif.get('BZ=F', 0.0)):.4f}"
+  st.query_params["off_gc"] = (
+      f"{float(st.session_state.ecarts_par_actif.get('GC=F', 0.0)):.4f}"
+  )
+  st.query_params["off_btc"] = (
+      f"{float(st.session_state.ecarts_par_actif.get('BTC-USD', 0.0)):.4f}"
+  )
+  st.query_params["off_bz"] = (
+      f"{float(st.session_state.ecarts_par_actif.get('BZ=F', 0.0)):.4f}"
+  )
 
 
 def maintenant_paris() -> datetime:
@@ -246,43 +252,25 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
     return {
         "ouvert": False,
         "label": "FERMÉ (Week-end — Bourse fermée)",
-        "detail": "Bourse fermée le week-end. Ouverture lun–ven 15:30 - 22:00 (Europe/Paris).",
+        "detail": (
+            "Bourse fermée le week-end. Ouverture lun–ven 15:30 - 22:00"
+            " (Europe/Paris)."
+        ),
     }
   if not (time(15, 30) <= heure_t <= time(22, 0)):
     return {
         "ouvert": False,
         "label": "FERMÉ (Hors séance 15:30 - 22:00)",
-        "detail": "Séance boursière fermée actuellement (horaires indicatifs 15:30 - 22:00, Europe/Paris).",
+        "detail": (
+            "Séance boursière fermée actuellement (horaires indicatifs 15:30 -"
+            " 22:00, Europe/Paris)."
+        ),
     }
   return {
       "ouvert": True,
       "label": "OUVERT (Séance 15:30 - 22:00)",
       "detail": "Séance boursière ouverte (Europe/Paris).",
   }
-
-
-def rafraichissement_continu_js(secondes: float) -> None:
-  if secondes <= 0:
-    return
-  ms = int(secondes * 1000)
-  components.html(
-      f"""
-      <script>
-        setTimeout(function() {{
-          const parentDoc = window.parent.document;
-          const buttons = Array.from(parentDoc.querySelectorAll('button'));
-          const refreshBtn = buttons.find(b => b.innerText && b.innerText.includes('Actualiser'));
-          if (refreshBtn) {{
-            refreshBtn.click();
-          }} else {{
-            window.parent.location.reload();
-          }}
-        }}, {ms});
-      </script>
-      """,
-      height=0,
-      width=0,
-  )
 
 
 def formater_prix(val: float) -> str:
@@ -293,8 +281,10 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=0.25)
-def charger_donnees_brutes(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
+@st.cache_data(ttl=0.5)
+def charger_donnees_brutes(
+    symbole: str, periode: str, intervalle: str
+) -> pd.DataFrame:
   try:
     df_tmp = yf.download(
         symbole, period=periode, interval=intervalle, progress=False, threads=False
@@ -379,20 +369,36 @@ def est_ssl_franchi(niveau: float, prix_act: float, bas_recent: float) -> bool:
   return bool(prix_act <= niveau or bas_recent <= niveau)
 
 
-def formater_statut_bsl(niveau: float, prix_act: float, haut_recent: float) -> str:
+def formater_statut_bsl(
+    niveau: float, prix_act: float, haut_recent: float
+) -> str:
   if est_bsl_franchi(niveau, prix_act, haut_recent):
     return f'<span class="badge-vert">{formater_prix(niveau)} (FRANCHI ✓)</span>'
-  return f'<span class="badge-rouge">{formater_prix(niveau)} (PAS ENCORE ATTEINT)</span>'
+  return (
+      f'<span class="badge-rouge">{formater_prix(niveau)} (PAS ENCORE'
+      " ATTEINT)</span>"
+  )
 
 
-def formater_statut_ssl(niveau: float, prix_act: float, bas_recent: float) -> str:
+def formater_statut_ssl(
+    niveau: float, prix_act: float, bas_recent: float
+) -> str:
   if est_ssl_franchi(niveau, prix_act, bas_recent):
-    return f'<span class="badge-rouge">{formater_prix(niveau)} (CASSÉ / FRANCHI)</span>'
-  return f'<span class="badge-vert">{formater_prix(niveau)} (PAS ENCORE ATTEINT)</span>'
+    return (
+        f'<span class="badge-rouge">{formater_prix(niveau)} (CASSÉ /'
+        " FRANCHI)</span>"
+    )
+  return (
+      f'<span class="badge-vert">{formater_prix(niveau)} (PAS ENCORE'
+      " ATTEINT)</span>"
+  )
 
 
 def calculer_liquidite_et_structure(
-    df: pd.DataFrame, prix_act: float, atr_v: float, sens_precedent: bool | None = None
+    df: pd.DataFrame,
+    prix_act: float,
+    atr_v: float,
+    sens_precedent: bool | None = None,
 ) -> dict:
   highs = df["High"].to_numpy(dtype=float)
   lows = df["Low"].to_numpy(dtype=float)
@@ -412,11 +418,15 @@ def calculer_liquidite_et_structure(
       creux_idx.append(i)
 
   marge_prix = max(atr_v * 0.25, prix_act * 0.001)
-  bsl_candidats = sorted(
-      [float(highs[i]) for i in pics_idx if float(highs[i]) > prix_act + marge_prix]
-  )
+  bsl_candidats = sorted([
+      float(highs[i]) for i in pics_idx if float(highs[i]) > prix_act + marge_prix
+  ])
   ssl_candidats = sorted(
-      [float(lows[i]) for i in creux_idx if float(lows[i]) < prix_act - marge_prix],
+      [
+          float(lows[i])
+          for i in creux_idx
+          if float(lows[i]) < prix_act - marge_prix
+      ],
       reverse=True,
   )
 
@@ -467,8 +477,16 @@ def calculer_liquidite_et_structure(
   retournement_rapide = bool(
       cassure_hausse
       or cassure_baisse
-      or (bougies_vertes_4 >= 3 and delta_rsi > 2.5 and pente_3 > seuil_bascule)
-      or (bougies_vertes_4 <= 1 and delta_rsi < -2.5 and pente_3 < -seuil_bascule)
+      or (
+          bougies_vertes_4 >= 3
+          and delta_rsi > 2.5
+          and pente_3 > seuil_bascule
+      )
+      or (
+          bougies_vertes_4 <= 1
+          and delta_rsi < -2.5
+          and pente_3 < -seuil_bascule
+      )
   )
 
   score_hausse = 0
@@ -508,7 +526,11 @@ def calculer_liquidite_et_structure(
   elif cassure_hausse or (pente_3 > seuil_bascule and bougies_vertes_4 >= 3):
     sens_brut = True
     structure_txt = "Poussée haussière confirmée sur les bougies → vers BSL / TP"
-  elif sens_precedent is not None and not retournement_rapide and abs(score_hausse - score_baisse) <= 1:
+  elif (
+      sens_precedent is not None
+      and not retournement_rapide
+      and abs(score_hausse - score_baisse) <= 1
+  ):
     sens_brut = sens_precedent
     structure_txt = (
         "Hausse maintenue (zone tampon active, sans bascule brusque)"
@@ -554,7 +576,9 @@ config_horizon = {
 
 st.sidebar.header("1. Les 3 actifs & Prix réel courtier")
 tickers = ["GC=F", "BTC-USD", "BZ=F"]
-actif_cible = st.sidebar.selectbox("Actif affiché à l'écran", options=tickers, index=0)
+actif_cible = st.sidebar.selectbox(
+    "Actif affiché à l'écran", options=tickers, index=0
+)
 
 horizon_choix = st.sidebar.selectbox(
     "Bougies",
@@ -573,14 +597,18 @@ ecart_actuel_actif = float(st.session_state.ecarts_par_actif.get(actif_cible, 0.
 
 if cle_champ_courtier not in st.session_state:
   st.session_state[cle_champ_courtier] = (
-      round(prix_brut_courant + ecart_actuel_actif, 2) if prix_brut_courant > 0 else 0.0
+      round(prix_brut_courant + ecart_actuel_actif, 2)
+      if prix_brut_courant > 0
+      else 0.0
   )
 
 
 def synchroniser_ecart_courtier() -> None:
   val_saisie = float(st.session_state.get(cle_champ_courtier, 0.0))
   if prix_brut_courant > 0 and val_saisie > 0:
-    st.session_state.ecarts_par_actif[actif_cible] = float(val_saisie - prix_brut_courant)
+    st.session_state.ecarts_par_actif[actif_cible] = float(
+        val_saisie - prix_brut_courant
+    )
     sauvegarder_ecarts_dans_url()
     st.session_state.plans_actifs.clear()
 
@@ -599,7 +627,8 @@ if st.sidebar.button("Appliquer ce prix réel en live"):
 
 if ecart_actuel_actif != 0.0:
   st.sidebar.caption(
-      f"Écart conservé sur {actif_cible} : {ecart_actuel_actif:+.2f} (suit en live dans le lien)"
+      f"Écart conservé sur {actif_cible} : {ecart_actuel_actif:+.2f} (suit en"
+      " live dans le lien)"
   )
   if st.sidebar.button("Réinitialiser l'écart"):
     st.session_state.ecarts_par_actif[actif_cible] = 0.0
@@ -633,15 +662,9 @@ risque_pct = st.sidebar.slider(
 st.sidebar.header("3. Flux automatique H24 7j/7")
 vitesse_sec = st.sidebar.selectbox(
     "Mode auto sans intervention",
-    options=[2.0, 0.5, 1.0, 5.0, 0.0],
+    options=[2.0, 1.0, 5.0, 0.0],
     format_func=lambda x: (
-        "Pause manuelle"
-        if x == 0.0
-        else (
-            f"Auto H24 : toutes les {x:g} sec (ultra-rapide)"
-            if x < 1.0
-            else f"Auto H24 : toutes les {x:g} sec"
-        )
+        "Pause manuelle" if x == 0.0 else f"Auto H24 : toutes les {x:g} sec"
     ),
     index=0,
 )
@@ -668,9 +691,9 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   low_s = df_out["Low"]
 
   df_out["EMA_21"] = EMAIndicator(close=close_s, window=21).ema_indicator()
-  df_out["EMA_50"] = (
-      EMAIndicator(close=close_s, window=min(50, len(df_out))).ema_indicator()
-  )
+  df_out["EMA_50"] = EMAIndicator(
+      close=close_s, window=min(50, len(df_out))
+  ).ema_indicator()
   df_out["RSI_14"] = RSIIndicator(close=close_s, window=14).rsi()
   atr_s = AverageTrueRange(
       high=high_s, low=low_s, close=close_s, window=14
@@ -685,9 +708,13 @@ def calculer_actif_auto(symbole: str) -> dict | None:
 
   cle_plan = f"{symbole}|{cfg['intervalle']}|{round(offset, 4)}"
   plan_existant = st.session_state.plans_actifs.get(cle_plan)
-  sens_prec = bool(plan_existant["est_hausse"]) if plan_existant is not None else None
+  sens_prec = (
+      bool(plan_existant["est_hausse"]) if plan_existant is not None else None
+  )
 
-  liq = calculer_liquidite_et_structure(df_out, prix_v, atr_v, sens_precedent=sens_prec)
+  liq = calculer_liquidite_et_structure(
+      df_out, prix_v, atr_v, sens_precedent=sens_prec
+  )
   hausse_b, bougies_validees, trois_validees = evaluer_3_bougies_persistant(
       df_out,
       liq["sens_brut"],
@@ -711,13 +738,29 @@ def calculer_actif_auto(symbole: str) -> dict | None:
 
   if plan_existant is not None:
     if plan_existant["est_hausse"]:
-      tp1_atteint_plan = prix_v >= plan_existant["tp1"] or liq["haut_recent"] >= plan_existant["tp1"]
-      tp3_franchi_plan = prix_v >= plan_existant["tp3"] or liq["haut_recent"] >= plan_existant["tp3"]
+      tp1_atteint_plan = (
+          prix_v >= plan_existant["tp1"]
+          or liq["haut_recent"] >= plan_existant["tp1"]
+      )
+      tp3_franchi_plan = (
+          prix_v >= plan_existant["tp3"]
+          or liq["haut_recent"] >= plan_existant["tp3"]
+      )
     else:
-      tp1_atteint_plan = prix_v <= plan_existant["tp1"] or liq["bas_recent"] <= plan_existant["tp1"]
-      tp3_franchi_plan = prix_v <= plan_existant["tp3"] or liq["bas_recent"] <= plan_existant["tp3"]
+      tp1_atteint_plan = (
+          prix_v <= plan_existant["tp1"]
+          or liq["bas_recent"] <= plan_existant["tp1"]
+      )
+      tp3_franchi_plan = (
+          prix_v <= plan_existant["tp3"]
+          or liq["bas_recent"] <= plan_existant["tp3"]
+      )
 
-  if plan_existant is not None and not tp3_franchi_plan and plan_existant["est_hausse"] == hausse_b:
+  if (
+      plan_existant is not None
+      and not tp3_franchi_plan
+      and plan_existant["est_hausse"] == hausse_b
+  ):
     entree_v = plan_existant["entree"]
     tp1_v = plan_existant["tp1"]
     lim_v = plan_existant["limite"]
@@ -727,11 +770,37 @@ def calculer_actif_auto(symbole: str) -> dict | None:
     if tp1_atteint_plan:
       facteur_allure = 0.55 if liq["ralentissement"] else 1.15
       if hausse_b:
-        tp2_v = max(tp1_v + pas_secours * 0.45 * facteur_allure, bsl[1] if len(bsl) > 1 else tp1_v + pas_secours * facteur_allure)
-        tp3_v = max(tp2_v + pas_secours * 0.45 * facteur_allure, bsl[2] if len(bsl) > 2 else tp2_v + pas_secours * facteur_allure)
+        tp2_v = max(
+            tp1_v + pas_secours * 0.45 * facteur_allure,
+            bsl[1]
+            if len(bsl) > 1
+            else tp1_v + pas_secours * facteur_allure,
+        )
+        tp3_v = max(
+            tp2_v + pas_secours * 0.45 * facteur_allure,
+            bsl[2]
+            if len(bsl) > 2
+            else tp2_v + pas_secours * facteur_allure,
+        )
       else:
-        tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.45 * facteur_allure, ssl[1] if len(ssl) > 1 else tp1_v - pas_secours * facteur_allure))
-        tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.45 * facteur_allure, ssl[2] if len(ssl) > 2 else tp2_v - pas_secours * facteur_allure))
+        tp2_v = max(
+            0.0001,
+            min(
+                tp1_v - pas_secours * 0.45 * facteur_allure,
+                ssl[1]
+                if len(ssl) > 1
+                else tp1_v - pas_secours * facteur_allure,
+            ),
+        )
+        tp3_v = max(
+            0.0001,
+            min(
+                tp2_v - pas_secours * 0.45 * facteur_allure,
+                ssl[2]
+                if len(ssl) > 2
+                else tp2_v - pas_secours * facteur_allure,
+            ),
+        )
       note_paliers = (
           "TP1 atteint → mouvement ralenti : TP2/TP3 rapprochés"
           if liq["ralentissement"]
@@ -773,42 +842,79 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   marge_alerte = max(atr_v * 0.30, prix_v * 0.0015)
   if hausse_b:
     invalidation_touchee = prix_v <= stop_v
-    invalidation_proche = (not invalidation_touchee) and (prix_v <= stop_v + marge_alerte)
-    proba_fav = min(92, max(55, 52 + liq["score_hausse"] * 4 + (8 if trois_validees else 0)))
+    invalidation_proche = (not invalidation_touchee) and (
+        prix_v <= stop_v + marge_alerte
+    )
+    proba_fav = min(
+        92,
+        max(55, 52 + liq["score_hausse"] * 4 + (8 if trois_validees else 0)),
+    )
     scenario_favori = (
-        f"HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)} → TP2 {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} "
-        f"(indice favorable : {proba_fav}%)"
+        f"HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)} → TP2"
+        f" {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} (indice"
+        f" favorable : {proba_fav}%)"
     )
     scenarios = [
-        f"Scénario 1 (Favorisé BUY) : poussée vers TP1 ({formater_prix(tp1_v)}), puis {note_paliers.lower()} vers TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
-        f"Scénario 2 (Continuation BSL) : cassure nette au-dessus de BSL1 ({formater_prix(bsl[0])}) pour accélérer la hausse.",
-        f"Scénario 3 (Alternatif / Invalidation) : passage sous {formater_prix(stop_v)} → scénario BUY annulé, passer en observation/SELL.",
+        (
+            "Scénario 1 (Favorisé BUY) : poussée vers TP1"
+            f" ({formater_prix(tp1_v)}), puis {note_paliers.lower()} vers TP2"
+            f" ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)})."
+        ),
+        (
+            "Scénario 2 (Continuation BSL) : cassure nette au-dessus de BSL1"
+            f" ({formater_prix(bsl[0])}) pour accélérer la hausse."
+        ),
+        (
+            "Scénario 3 (Alternatif / Invalidation) : passage sous"
+            f" {formater_prix(stop_v)} → scénario BUY annulé, passer en"
+            " observation/SELL."
+        ),
     ]
   else:
     invalidation_touchee = prix_v >= stop_v
-    invalidation_proche = (not invalidation_touchee) and (prix_v >= stop_v - marge_alerte)
-    proba_fav = min(92, max(55, 52 + liq["score_baisse"] * 4 + (8 if trois_validees else 0)))
+    invalidation_proche = (not invalidation_touchee) and (
+        prix_v >= stop_v - marge_alerte
+    )
+    proba_fav = min(
+        92,
+        max(55, 52 + liq["score_baisse"] * 4 + (8 if trois_validees else 0)),
+    )
     scenario_favori = (
-        f"BAISSE (SELL) vers TP1 {formater_prix(tp1_v)} → TP2 {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} "
-        f"(indice favorable : {proba_fav}%)"
+        f"BAISSE (SELL) vers TP1 {formater_prix(tp1_v)} → TP2"
+        f" {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} (indice"
+        f" favorable : {proba_fav}%)"
     )
     scenarios = [
-        f"Scénario 1 (Favorisé SELL) : poussée vers TP1 ({formater_prix(tp1_v)}), puis {note_paliers.lower()} vers TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
-        f"Scénario 2 (Continuation SSL) : cassure nette sous SSL1 ({formater_prix(ssl[0])}) pour accélérer la baisse.",
-        f"Scénario 3 (Alternatif / Invalidation) : reprise au-dessus de {formater_prix(stop_v)} → scénario SELL annulé, passer en observation/BUY.",
+        (
+            "Scénario 1 (Favorisé SELL) : poussée vers TP1"
+            f" ({formater_prix(tp1_v)}), puis {note_paliers.lower()} vers TP2"
+            f" ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)})."
+        ),
+        (
+            "Scénario 2 (Continuation SSL) : cassure nette sous SSL1"
+            f" ({formater_prix(ssl[0])}) pour accélérer la baisse."
+        ),
+        (
+            "Scénario 3 (Alternatif / Invalidation) : reprise au-dessus de"
+            f" {formater_prix(stop_v)} → scénario SELL annulé, passer en"
+            " observation/BUY."
+        ),
     ]
 
   if invalidation_touchee:
     invalidation_txt = (
-        f"NE PLUS MISER — INVALIDATION / STOP TOUCHÉE ({formater_prix(stop_v)})"
+        "NE PLUS MISER — INVALIDATION / STOP TOUCHÉE"
+        f" ({formater_prix(stop_v)})"
     )
   elif invalidation_proche:
     invalidation_txt = (
-        f"ATTENTION : TRÈS PROCHE DE L'INVALIDATION ({formater_prix(stop_v)}) — PRUDENCE"
+        "ATTENTION : TRÈS PROCHE DE L'INVALIDATION"
+        f" ({formater_prix(stop_v)}) — PRUDENCE"
     )
   else:
     invalidation_txt = (
-        f"Invalidation à {formater_prix(stop_v)} (NON TOUCHÉE — plan de départ maintenu jusqu'à TP3)"
+        f"Invalidation à {formater_prix(stop_v)} (NON TOUCHÉE — plan de départ"
+        " maintenu jusqu'à TP3)"
     )
 
   risque_v = reservoir * (risque_pct / 100.0)
@@ -865,8 +971,13 @@ tp2_auto = cible_courante["tp2"]
 tp3_auto = cible_courante["tp3"]
 lim_auto = cible_courante["limite"]
 stop_auto = cible_courante["stop"]
-rsi_valeur = float(liq_info["rsi_act"]) if pd.notna(liq_info["rsi_act"]) else 50.0
+rsi_valeur = (
+    float(liq_info["rsi_act"]) if pd.notna(liq_info["rsi_act"]) else 50.0
+)
 heure_exacte = heure_paris_maintenant()
+etat_flux_txt = (
+    f"AUTO {vitesse_sec:g}s ACTIF" if vitesse_sec > 0 else "PAUSE MANUELLE"
+)
 
 if rsi_valeur >= 70:
   zone_rsi_texte = f"Surachat ({rsi_valeur:.1f})"
@@ -877,7 +988,9 @@ else:
 
 st.markdown(
     f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
-    f"<span style='font-size:0.85rem;color:#94a3b8;'>(écart : {cible_courante['offset']:+.2f})</span> | 🕒 {heure_exacte}",
+    f"<span style='font-size:0.85rem;color:#94a3b8;'>(écart : {cible_courante['offset']:+.2f})</span> "
+    f"| 🕒 {heure_exacte} "
+    f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
     unsafe_allow_html=True,
 )
 
@@ -965,7 +1078,10 @@ tag_html = (
 etat_3b_txt = (
     '<span class="badge-vert">3/3 bougies validées ✓ (actif)</span>'
     if cible_courante["trois_validees"]
-    else f'<span style="color:#94a3b8;">Bougies validées : {cible_courante["bougies_validees"]}/3</span>'
+    else (
+        f"<span style='color:#94a3b8;'>Bougies validées :"
+        f" {cible_courante['bougies_validees']}/3</span>"
+    )
 )
 
 st.markdown(
@@ -988,10 +1104,12 @@ st.markdown(
 )
 
 bsl_html = " | ".join(
-    formater_statut_bsl(x, prix_act, liq_info["haut_recent"]) for x in liq_info["bsl"]
+    formater_statut_bsl(x, prix_act, liq_info["haut_recent"])
+    for x in liq_info["bsl"]
 )
 ssl_html = " | ".join(
-    formater_statut_ssl(x, prix_act, liq_info["bas_recent"]) for x in liq_info["ssl"]
+    formater_statut_ssl(x, prix_act, liq_info["bas_recent"])
+    for x in liq_info["ssl"]
 )
 scenarios_html = "<br/>".join(f"• {s}" for s in cible_courante["scenarios"])
 
@@ -1040,7 +1158,10 @@ fig = make_subplots(
     vertical_spacing=0.08,
     row_heights=[0.74, 0.26],
     subplot_titles=(
-        f"Bougies {actif_cible} ({cfg['intervalle']}) | Prix : {formater_prix(prix_act)}",
+        (
+            f"Bougies {actif_cible} ({cfg['intervalle']}) | Prix :"
+            f" {formater_prix(prix_act)}"
+        ),
         f"RSI (14) — {zone_rsi_texte}",
     ),
 )
@@ -1083,7 +1204,9 @@ fig.add_trace(
 
 for b_lv in liq_info["bsl"]:
   fr_b = est_bsl_franchi(b_lv, prix_act, liq_info["haut_recent"])
-  col_b = "rgba(52, 211, 153, 0.45)" if fr_b else "rgba(248, 113, 113, 0.45)"
+  col_b = (
+      "rgba(52, 211, 153, 0.45)" if fr_b else "rgba(248, 113, 113, 0.45)"
+  )
   fig.add_hline(
       y=b_lv,
       line_dash="dot",
@@ -1095,7 +1218,9 @@ for b_lv in liq_info["bsl"]:
 
 for s_lv in liq_info["ssl"]:
   fr_s = est_ssl_franchi(s_lv, prix_act, liq_info["bas_recent"])
-  col_s = "rgba(248, 113, 113, 0.45)" if fr_s else "rgba(52, 211, 153, 0.45)"
+  col_s = (
+      "rgba(248, 113, 113, 0.45)" if fr_s else "rgba(52, 211, 153, 0.45)"
+  )
   fig.add_hline(
       y=s_lv,
       line_dash="dot",
@@ -1267,4 +1392,6 @@ fig.update_layout(
 )
 st.plotly_chart(fig, use_container_width=True)
 
-rafraichissement_continu_js(vitesse_sec)
+if vitesse_sec > 0:
+  pytime.sleep(float(vitesse_sec))
+  st.rerun()
