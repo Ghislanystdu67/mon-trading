@@ -68,6 +68,25 @@ st.markdown(
         color: #6ee7b7;
         font-size: 0.9rem;
       }
+      .box-inv-ok {
+        background: rgba(16, 185, 129, 0.12);
+        border: 1px solid #10b981;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        color: #6ee7b7;
+        font-size: 0.9rem;
+      }
+      .box-inv-hit {
+        background: rgba(239, 68, 68, 0.18);
+        border: 1px solid #ef4444;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        color: #fca5a5;
+        font-weight: 700;
+        font-size: 0.92rem;
+      }
       .tag-up {
         display: inline-block;
         background: rgba(16, 185, 129, 0.2);
@@ -100,6 +119,14 @@ st.markdown(
         border-radius: 8px;
         padding: 6px 10px;
         font-size: 0.88rem;
+      }
+      .badge-vert {
+        color: #34d399;
+        font-weight: 700;
+      }
+      .badge-rouge {
+        color: #f87171;
+        font-weight: 700;
       }
     </style>
     """,
@@ -230,7 +257,6 @@ def stabiliser_direction_3_bougies(
     filtre_rsi_tendance: bool,
     verrou_3_bougies: bool,
 ) -> tuple[bool, int]:
-  """Verrouille le sens sur 3 bougies clôturées, tout en laissant passer un rebond net."""
   if filtre_rsi_tendance and not rebond_net:
     if sens_brut and not (ema_rapide >= ema_lente and rsi_val >= 45.0):
       sens_brut = False
@@ -260,13 +286,26 @@ def stabiliser_direction_3_bougies(
   if sens_brut == sens_actuel:
     return sens_actuel, bougies_ok
 
-  # Changement rapide si retournement franc sur les dernières bougies ou après 3 bougies
   if rebond_net or bougies_ok >= 3:
     entry["sens"] = sens_brut
     entry["bougies_ecoulees"] = 0
     return sens_brut, 0
 
   return sens_actuel, bougies_ok
+
+
+def formater_statut_bsl(niveau: float, prix_act: float, haut_recent: float) -> str:
+  franchie = prix_act >= niveau or haut_recent >= niveau
+  if franchie:
+    return f'<span class="badge-vert">{formater_prix(niveau)} (FRANCHI ✓)</span>'
+  return f'<span class="badge-rouge">{formater_prix(niveau)} (PAS ENCORE ATTEINT)</span>'
+
+
+def formater_statut_ssl(niveau: float, prix_act: float, bas_recent: float) -> str:
+  franchie = prix_act <= niveau or bas_recent <= niveau
+  if franchie:
+    return f'<span class="badge-rouge">{formater_prix(niveau)} (CASSÉ / FRANCHI)</span>'
+  return f'<span class="badge-vert">{formater_prix(niveau)} (PAS ENCORE ATTEINT)</span>'
 
 
 def calculer_liquidite_et_structure(
@@ -319,7 +358,6 @@ def calculer_liquidite_et_structure(
     last_s = ssl_3[-1] if ssl_3 else prix_act
     ssl_3.append(max(0.0001, last_s - pas_base * (0.75 + 0.45 * len(ssl_3))))
 
-  # Analyse fine des 5 dernières petites bougies pour capter les rebonds / reprises
   derniers_closes = closes[-5:]
   derniers_opens = opens[-5:]
   bougies_vertes_recentes = int(np.sum(derniers_closes >= derniers_opens))
@@ -343,15 +381,12 @@ def calculer_liquidite_et_structure(
   ema_21 = float(
       EMAIndicator(close=df["Close"], window=21).ema_indicator().iloc[-1]
   )
-  ema_50 = float(
-      EMAIndicator(close=df["Close"], window=min(50, n)).ema_indicator().iloc[-1]
-  )
   rsi_act = float(RSIIndicator(close=df["Close"], window=14).rsi().iloc[-1])
 
   if rebond_haussier or (ema_court > ema_21 and pente_courte > 0 and rsi_act >= 42.0):
     sens_brut = True
     structure_txt = "Rebond haussier sur les petites bougies (reprise en cours)"
-  elif chute_baissiere or (ema_21 < ema_50 and pente_courte < 0 and rsi_act <= 52.0):
+  elif chute_baissiere or (ema_21 < ema_21 and pente_courte < 0 and rsi_act <= 52.0):
     sens_brut = False
     structure_txt = "Pression baissière sur les petites bougies"
   else:
@@ -371,6 +406,8 @@ def calculer_liquidite_et_structure(
       "ema_50": ema_21,
       "rsi_act": rsi_act,
       "structure_txt": structure_txt,
+      "haut_recent": float(np.max(highs[-3:])),
+      "bas_recent": float(np.min(lows[-3:])),
   }
 
 
@@ -492,9 +529,11 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
     lim_v = tp1_v
     stop_v = max(0.0001, entree_v - dist_s)
     direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
+    invalidation_touchee = prix_v <= stop_v
     invalidation_txt = (
-        f"Cassure nette sous le Stop {formater_prix(stop_v)} (coupure rapide) "
-        f"ou blocage sur TP1 {formater_prix(tp1_v)}."
+        f"INVALIDATION TOUCHÉE ({formater_prix(stop_v)}) — ARRÊTER DE MISER / COUPER"
+        if invalidation_touchee
+        else f"Invalidation à {formater_prix(stop_v)} (NON TOUCHÉE — continuer vers TP1/TP2/TP3 si pas de blocage)"
     )
   else:
     tp1_v = max(0.0001, min(entree_v - pas_secours, ssl[0]))
@@ -503,9 +542,11 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
     lim_v = tp1_v
     stop_v = entree_v + dist_s
     direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
+    invalidation_touchee = prix_v >= stop_v
     invalidation_txt = (
-        f"Reprise au-dessus du Stop {formater_prix(stop_v)} (coupure rapide) "
-        f"ou rebond sur TP1 {formater_prix(tp1_v)}."
+        f"INVALIDATION TOUCHÉE ({formater_prix(stop_v)}) — ARRÊTER DE MISER / COUPER"
+        if invalidation_touchee
+        else f"Invalidation à {formater_prix(stop_v)} (NON TOUCHÉE — continuer vers TP1/TP2/TP3 si pas de blocage)"
     )
 
   risque_v = reservoir * (risque_pct / 100.0)
@@ -528,6 +569,7 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
       "est_hausse": hausse_b,
       "direction": direction_txt,
       "invalidation": invalidation_txt,
+      "invalidation_touchee": invalidation_touchee,
       "bougies_lock": bougies_lock,
       "liq": liq,
   }
@@ -585,6 +627,25 @@ else:
       unsafe_allow_html=True,
   )
 
+if cible_courante["invalidation_touchee"]:
+  st.markdown(
+      f"""
+      <div class="box-inv-hit">
+        🛑 {cible_courante['invalidation']}
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+else:
+  st.markdown(
+      f"""
+      <div class="box-inv-ok">
+        🟢 {cible_courante['invalidation']}
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
 tag_html = (
     f'<span class="tag-up">▲ {direction_aff}</span>'
     if est_hausse
@@ -610,15 +671,18 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-bsl_str = " | ".join(formater_prix(x) for x in liq_info["bsl"])
-ssl_str = " | ".join(formater_prix(x) for x in liq_info["ssl"])
+bsl_html = " | ".join(
+    formater_statut_bsl(x, prix_act, liq_info["haut_recent"]) for x in liq_info["bsl"]
+)
+ssl_html = " | ".join(
+    formater_statut_ssl(x, prix_act, liq_info["bas_recent"]) for x in liq_info["ssl"]
+)
 st.markdown(
     f"""
     <div class="box-liq">
-      💧 <b>Liquidity Map</b><br/>
-      🔴 <b>BSL (au-dessus / résistances) :</b> {bsl_str}<br/>
-      🟢 <b>SSL (en dessous / supports) :</b> {ssl_str}<br/>
-      ⚠️ <b>Invalidation :</b> {cible_courante['invalidation']}
+      💧 <b>Liquidity Map (Vert / Rouge selon franchissement)</b><br/>
+      🔴 <b>BSL (au-dessus) :</b> {bsl_html}<br/>
+      🟢 <b>SSL (en dessous) :</b> {ssl_html}
     </div>
     """,
     unsafe_allow_html=True,
@@ -885,6 +949,7 @@ with st.expander("Autres actifs (Or, Brent, BTC, ETF)", expanded=False):
           "Marché": "OUVERT" if st_m["ouvert"] else "FERMÉ",
           "Prix": formater_prix(d["prix"]),
           "Scénario": d["direction"],
+          "Invalidation": "TOUCHÉE" if d["invalidation_touchee"] else "OK",
           "Entrée": formater_prix(d["entree"]),
           "Limite (=TP1)": formater_prix(d["limite"]),
           "Stop": formater_prix(d["stop"]),
