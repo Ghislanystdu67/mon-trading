@@ -15,7 +15,7 @@ import yfinance as yf
 PARIS_TZ = ZoneInfo("Europe/Paris")
 
 st.set_page_config(
-    page_title="Trading Live — Or, BTC, Brent & Paliers",
+    page_title="Trading Live H24 — Or, BTC, Brent & Paliers",
     page_icon="📊",
     layout="wide",
 )
@@ -195,45 +195,45 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
   if cat == "crypto":
     return {
         "ouvert": True,
-        "label": "OUVERT (24h/24 — 7j/7)",
-        "detail": "Marché crypto actif même le week-end.",
+        "label": "OUVERT H24 — 7j/7 (Flux continu)",
+        "detail": "Marché crypto ouvert en permanence, week-end compris.",
     }
 
   if cat in {"or", "petrole"}:
     if jour in (5, 6):
       return {
           "ouvert": False,
-          "label": "FERMÉ (Week-end — Ne pas miser)",
-          "detail": "Marché matières premières / pétrole / or fermé le week-end.",
+          "label": "FERMÉ (Week-end — Marché coupé)",
+          "detail": "Matières premières / Or / Pétrole fermés le week-end.",
       }
     if time(23, 0) <= heure_t or heure_t < time(0, 0):
       return {
           "ouvert": False,
-          "label": "PAUSE / FERMETURE QUOTIDIENNE (23:00 - 00:00)",
-          "detail": "Plage de coupure journalière (Europe/Paris).",
+          "label": "FERMÉ / PAUSE QUOTIDIENNE (23:00 - 00:00)",
+          "detail": "Coupure journalière du marché (heure de Paris).",
       }
     return {
         "ouvert": True,
-        "label": "OUVERT (Semaine)",
-        "detail": "Séance active (coupure quotidienne 23:00 - 00:00, fermé week-end).",
+        "label": "OUVERT (Flux actif en semaine)",
+        "detail": "Séance ouverte (coupure quotidienne 23:00 - 00:00, fermé week-end).",
     }
 
   if jour in (5, 6):
     return {
         "ouvert": False,
-        "label": "FERMÉ (Week-end — Ne pas miser)",
+        "label": "FERMÉ (Week-end — Bourse fermée)",
         "detail": "Bourse fermée le week-end. Ouverture lun–ven 15:30 - 22:00 (Europe/Paris).",
     }
   if not (time(15, 30) <= heure_t <= time(22, 0)):
     return {
         "ouvert": False,
         "label": "FERMÉ (Hors séance 15:30 - 22:00)",
-        "detail": "Séance US fermée actuellement (horaires indicatifs 15:30 - 22:00, Europe/Paris).",
+        "detail": "Séance boursière fermée actuellement (horaires indicatifs 15:30 - 22:00, Europe/Paris).",
     }
   return {
       "ouvert": True,
-      "label": "OUVERT (15:30 - 22:00)",
-      "detail": "Séance boursière en cours (Europe/Paris).",
+      "label": "OUVERT (Séance 15:30 - 22:00)",
+      "detail": "Séance boursière ouverte (Europe/Paris).",
   }
 
 
@@ -518,7 +518,7 @@ if not tickers:
 
 actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
 
-st.sidebar.caption("Ajustement prix courtier par catégorie :")
+st.sidebar.caption("Ajustement prix courtier par catégorie (reste actif en live) :")
 off_or = st.sidebar.number_input("Or (GC=F) +/-", value=7.98, step=0.01, format="%.2f")
 off_petrole = st.sidebar.number_input("Brent / Pétrole +/-", value=0.0, step=0.01, format="%.2f")
 off_crypto = st.sidebar.number_input("Cryptos (-USD) +/-", value=0.0, step=0.01, format="%.2f")
@@ -532,7 +532,7 @@ offsets_par_cat = {
 }
 
 bloquer_si_ferme = st.sidebar.checkbox(
-    "Alerter quand le marché est fermé", value=True
+    "Alerter automatiquement quand le marché est fermé", value=True
 )
 filtre_rsi_tendance = st.sidebar.checkbox(
     "Exiger RSI (14) + Tendance alignés", value=True
@@ -564,17 +564,17 @@ risque_pct = st.sidebar.slider(
     "Risque / trade (%)", min_value=0.5, max_value=10.0, value=2.0, step=0.5
 )
 
-st.sidebar.header("3. Direct ultra-rapide")
+st.sidebar.header("3. Flux automatique H24 7j/7")
 vitesse_sec = st.sidebar.selectbox(
-    "Rythme d'actualisation",
+    "Mode auto sans intervention",
     options=[0.5, 1.0, 2.0, 5.0, 0.0],
     format_func=lambda x: (
-        "Pause"
+        "Pause manuelle"
         if x == 0.0
         else (
-            f"Toutes les {x:g} sec (ultra-rapide)"
+            f"Auto H24 : toutes les {x:g} sec (ultra-rapide)"
             if x < 1.0
-            else f"Toutes les {x:g} sec (non-stop)"
+            else f"Auto H24 : toutes les {x:g} sec"
         )
     ),
     index=0,
@@ -983,7 +983,6 @@ fig.add_trace(
     col=1,
 )
 
-# Lignes BSL / SSL épurées au zoom (détails visibles dans la Liquidity Map et au survol)
 for b_lv in liq_info["bsl"]:
   fr_b = est_bsl_franchi(b_lv, prix_act, liq_info["haut_recent"])
   col_b = "rgba(52, 211, 153, 0.45)" if fr_b else "rgba(248, 113, 113, 0.45)"
@@ -1008,7 +1007,6 @@ for s_lv in liq_info["ssl"]:
       col=1,
   )
 
-# Trajectoire imaginée de la courbe vers TP1 -> TP2 -> TP3
 pas_temps = (
     df_cible.index[-1] - df_cible.index[-2]
     if len(df_cible) >= 2
@@ -1036,7 +1034,6 @@ fig.add_trace(
     col=1,
 )
 
-# Paliers clés sans surcharge de texte au zoom
 fig.add_hline(
     y=entree_auto,
     line_dash="solid",
