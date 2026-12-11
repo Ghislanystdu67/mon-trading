@@ -77,13 +77,33 @@ st.markdown(
         color: #6ee7b7;
         font-size: 0.9rem;
       }
-      .box-inv-hit {
-        background: rgba(239, 68, 68, 0.18);
-        border: 1px solid #ef4444;
+      .box-inv-warn {
+        background: rgba(245, 158, 11, 0.16);
+        border: 1px solid #f59e0b;
         border-radius: 12px;
         padding: 10px 14px;
         margin: 8px 0 12px 0;
-        color: #fca5a5;
+        color: #fcd34d;
+        font-weight: 700;
+        font-size: 0.92rem;
+      }
+      .box-inv-hit {
+        background: rgba(239, 68, 68, 0.22);
+        border: 2px solid #ef4444;
+        border-radius: 12px;
+        padding: 12px 14px;
+        margin: 8px 0 12px 0;
+        color: #fecaca;
+        font-weight: 800;
+        font-size: 0.96rem;
+      }
+      .box-tp3-done {
+        background: rgba(59, 130, 246, 0.16);
+        border: 1px solid #60a5fa;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        color: #93c5fd;
         font-weight: 700;
         font-size: 0.92rem;
       }
@@ -133,8 +153,10 @@ st.markdown(
     unsafe_allow_html=True,
 )
 
-if "etat_sens" not in st.session_state:
-  st.session_state.etat_sens = {}
+if "plans_actifs" not in st.session_state:
+  st.session_state.plans_actifs = {}
+if "dernier_df_valide" not in st.session_state:
+  st.session_state.dernier_df_valide = {}
 
 
 def maintenant_paris() -> datetime:
@@ -145,19 +167,30 @@ def heure_paris_maintenant() -> str:
   return maintenant_paris().strftime("%H:%M:%S")
 
 
-def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
+def categorie_actif(symbole: str) -> str:
   sym = symbole.upper().strip()
+  if sym.endswith("-USD") or sym.endswith("-EUR") or sym in {"BTC", "ETH", "SOL"}:
+    return "crypto"
+  if sym in {"GC=F", "SI=F", "GOLD", "XAUUSD"}:
+    return "or"
+  if sym in {"BZ=F", "CL=F", "BRENT", "OIL"}:
+    return "petrole"
+  return "actions"
+
+
+def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
+  cat = categorie_actif(symbole)
   jour = dt_paris.weekday()
   heure_t = dt_paris.time()
 
-  if sym.endswith("-USD") or sym.endswith("-EUR") or sym in {"BTC", "ETH", "SOL"}:
+  if cat == "crypto":
     return {
         "ouvert": True,
         "label": "OUVERT (24h/24 — 7j/7)",
         "detail": "Marché crypto actif même le week-end.",
     }
 
-  if sym in {"GC=F", "SI=F", "GOLD", "XAUUSD", "BZ=F", "CL=F", "BRENT", "OIL"}:
+  if cat in {"or", "petrole"}:
     if jour in (5, 6):
       return {
           "ouvert": False,
@@ -195,10 +228,10 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
   }
 
 
-def rafraichissement_continu_js(secondes: int) -> None:
+def rafraichissement_continu_js(secondes: float) -> None:
   if secondes <= 0:
     return
-  ms = secondes * 1000
+  ms = int(secondes * 1000)
   components.html(
       f"""
       <script>
@@ -227,16 +260,21 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=2)
-def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
-  df_tmp = yf.download(
-      symbole, period=periode, interval=intervalle, progress=False, threads=False
-  )
+@st.cache_data(ttl=0.5)
+def charger_donnees_brutes(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
+  try:
+    df_tmp = yf.download(
+        symbole, period=periode, interval=intervalle, progress=False, threads=False
+    )
+  except Exception:
+    return pd.DataFrame()
   if df_tmp is None or df_tmp.empty:
     return pd.DataFrame()
   if isinstance(df_tmp.columns, pd.MultiIndex):
     df_tmp.columns = df_tmp.columns.get_level_values(0)
   df_tmp = df_tmp.dropna().copy()
+  if df_tmp.empty:
+    return pd.DataFrame()
   idx = pd.to_datetime(df_tmp.index)
   if idx.tz is None:
     idx = idx.tz_localize("UTC").tz_convert("Europe/Paris")
@@ -246,52 +284,54 @@ def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame
   return df_tmp
 
 
-def stabiliser_direction_3_bougies(
-    cle_actif: str,
+def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
+  cle_cache = f"{symbole}|{periode}|{intervalle}"
+  df_fresh = charger_donnees_brutes(symbole, periode, intervalle)
+  if not df_fresh.empty and len(df_fresh) >= 30:
+    st.session_state.dernier_df_valide[cle_cache] = df_fresh
+    return df_fresh
+  return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
+
+
+def evaluer_3_bougies_persistant(
+    df: pd.DataFrame,
     sens_brut: bool,
-    rebond_net: bool,
     ema_rapide: float,
     ema_lente: float,
     rsi_val: float,
-    bougie_courante_ts: str,
     filtre_rsi_tendance: bool,
     verrou_3_bougies: bool,
-) -> tuple[bool, int]:
-  if filtre_rsi_tendance and not rebond_net:
+    forcer_3_sur_3: bool,
+) -> tuple[bool, int, bool]:
+  if forcer_3_sur_3:
+    return sens_brut, 3, True
+
+  if len(df) < 5:
+    return sens_brut, 0, False
+
+  closes_3 = df["Close"].iloc[-4:-1].to_numpy(dtype=float)
+  opens_3 = df["Open"].iloc[-4:-1].to_numpy(dtype=float)
+
+  if sens_brut:
+    validees = int(np.sum(closes_3 >= opens_3))
+  else:
+    validees = int(np.sum(closes_3 <= opens_3))
+
+  trois_validees = validees >= 3
+
+  if filtre_rsi_tendance and not trois_validees:
     if sens_brut and not (ema_rapide >= ema_lente and rsi_val >= 45.0):
-      sens_brut = False
-    elif not sens_brut and not (ema_rapide <= ema_lente and rsi_val <= 55.0):
-      sens_brut = True
+      return False, validees, False
+    if not sens_brut and not (ema_rapide <= ema_lente and rsi_val <= 55.0):
+      return True, validees, False
 
-  if not verrou_3_bougies:
-    return sens_brut, 0
+  if verrou_3_bougies and not trois_validees and len(df) >= 7:
+    closes_prev = df["Close"].iloc[-7:-4].to_numpy(dtype=float)
+    opens_prev = df["Open"].iloc[-7:-4].to_numpy(dtype=float)
+    hausse_prev = int(np.sum(closes_prev >= opens_prev)) >= 2
+    return hausse_prev, validees, False
 
-  memoire = st.session_state.etat_sens
-  if cle_actif not in memoire:
-    memoire[cle_actif] = {
-        "sens": sens_brut,
-        "derniere_bougie": bougie_courante_ts,
-        "bougies_ecoulees": 0,
-    }
-    return sens_brut, 0
-
-  entry = memoire[cle_actif]
-  if entry["derniere_bougie"] != bougie_courante_ts:
-    entry["derniere_bougie"] = bougie_courante_ts
-    entry["bougies_ecoulees"] = entry.get("bougies_ecoulees", 0) + 1
-
-  sens_actuel = bool(entry["sens"])
-  bougies_ok = int(entry.get("bougies_ecoulees", 0))
-
-  if sens_brut == sens_actuel:
-    return sens_actuel, bougies_ok
-
-  if rebond_net or bougies_ok >= 3:
-    entry["sens"] = sens_brut
-    entry["bougies_ecoulees"] = 0
-    return sens_brut, 0
-
-  return sens_actuel, bougies_ok
+  return sens_brut, validees, trois_validees
 
 
 def formater_statut_bsl(niveau: float, prix_act: float, haut_recent: float) -> str:
@@ -386,7 +426,7 @@ def calculer_liquidite_et_structure(
   if rebond_haussier or (ema_court > ema_21 and pente_courte > 0 and rsi_act >= 42.0):
     sens_brut = True
     structure_txt = "Rebond haussier sur les petites bougies (reprise en cours)"
-  elif chute_baissiere or (ema_21 < ema_21 and pente_courte < 0 and rsi_act <= 52.0):
+  elif chute_baissiere or (ema_court < ema_21 and pente_courte < 0 and rsi_act <= 52.0):
     sens_brut = False
     structure_txt = "Pression baissière sur les petites bougies"
   else:
@@ -401,7 +441,6 @@ def calculer_liquidite_et_structure(
       "bsl": bsl_3,
       "ssl": ssl_3,
       "sens_brut": sens_brut,
-      "rebond_net": bool(rebond_haussier or chute_baissiere),
       "ema_21": ema_court,
       "ema_50": ema_21,
       "rsi_act": rsi_act,
@@ -411,7 +450,7 @@ def calculer_liquidite_et_structure(
   }
 
 
-st.sidebar.header("1. Actifs (Brent, Or, BTC, ETF)")
+st.sidebar.header("1. Actifs & Décalages courtier")
 liste_brute = st.sidebar.text_area(
     "Liste (séparés par virgule)",
     value="GC=F, BZ=F, BTC-USD, SOL-USD, SPY, QQQ, GLD",
@@ -422,12 +461,20 @@ if not tickers:
   tickers = ["GC=F", "BZ=F", "BTC-USD"]
 
 actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
-decalage_prix = st.sidebar.number_input(
-    "Ajustement prix courtier (+/-)",
-    value=7.98,
-    step=0.01,
-    format="%.2f",
-)
+
+st.sidebar.caption("Ajustement prix courtier par catégorie :")
+off_or = st.sidebar.number_input("Or (GC=F) +/-", value=7.98, step=0.01, format="%.2f")
+off_petrole = st.sidebar.number_input("Brent / Pétrole +/-", value=0.0, step=0.01, format="%.2f")
+off_crypto = st.sidebar.number_input("Cryptos (-USD) +/-", value=0.0, step=0.01, format="%.2f")
+off_actions = st.sidebar.number_input("Actions / ETF +/-", value=0.0, step=0.01, format="%.2f")
+
+offsets_par_cat = {
+    "or": off_or,
+    "petrole": off_petrole,
+    "crypto": off_crypto,
+    "actions": off_actions,
+}
+
 bloquer_si_ferme = st.sidebar.checkbox(
     "Alerter quand le marché est fermé", value=True
 )
@@ -435,7 +482,10 @@ filtre_rsi_tendance = st.sidebar.checkbox(
     "Exiger RSI (14) + Tendance alignés", value=True
 )
 verrou_3_bougies = st.sidebar.checkbox(
-    "Verrouiller le sens sur 3 bougies clôturées", value=True
+    "Maintenir le sens sur 3 bougies clôturées", value=True
+)
+simuler_3_3 = st.sidebar.checkbox(
+    "Test rapide : afficher 3/3 bougies validées", value=False
 )
 
 horizon_choix = st.sidebar.selectbox(
@@ -458,11 +508,19 @@ risque_pct = st.sidebar.slider(
     "Risque / trade (%)", min_value=0.5, max_value=10.0, value=2.0, step=0.5
 )
 
-st.sidebar.header("3. Direct non-stop")
+st.sidebar.header("3. Direct ultra-rapide")
 vitesse_sec = st.sidebar.selectbox(
     "Rythme d'actualisation",
-    options=[1, 2, 5, 0],
-    format_func=lambda x: "Pause" if x == 0 else f"Toutes les {x} sec (non-stop)",
+    options=[0.5, 1.0, 2.0, 5.0, 0.0],
+    format_func=lambda x: (
+        "Pause"
+        if x == 0.0
+        else (
+            f"Toutes les {x:g} sec (ultra-rapide)"
+            if x < 1.0
+            else f"Toutes les {x:g} sec (non-stop)"
+        )
+    ),
     index=0,
 )
 if st.sidebar.button("Actualiser"):
@@ -470,7 +528,10 @@ if st.sidebar.button("Actualiser"):
   st.rerun()
 
 
-def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
+def calculer_actif_auto(symbole: str) -> dict | None:
+  cat = categorie_actif(symbole)
+  offset = float(offsets_par_cat.get(cat, 0.0))
+
   df_tmp = charger_donnees(symbole, cfg["periode"], cfg["intervalle"])
   if df_tmp.empty or len(df_tmp) < 30:
     return None
@@ -502,18 +563,15 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
   )
 
   liq = calculer_liquidite_et_structure(df_out, prix_v, atr_v)
-  cle_sens = f"{symbole}|{cfg['intervalle']}"
-  bougie_ts = str(df_out.index[-1])
-  hausse_b, bougies_lock = stabiliser_direction_3_bougies(
-      cle_sens,
+  hausse_b, bougies_validees, trois_validees = evaluer_3_bougies_persistant(
+      df_out,
       liq["sens_brut"],
-      liq["rebond_net"],
       liq["ema_21"],
       liq["ema_50"],
       liq["rsi_act"],
-      bougie_ts,
       filtre_rsi_tendance,
       verrou_3_bougies,
+      simuler_3_3,
   )
 
   bsl = sorted(liq["bsl"])
@@ -521,32 +579,74 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
   dist_s = max(atr_v * cfg["mult_stop"], prix_v * 0.0018)
   pas_secours = max(atr_v * 0.65, prix_v * 0.002)
 
-  entree_v = prix_v
+  cle_plan = f"{symbole}|{cfg['intervalle']}|{round(offset, 4)}"
+  plan_existant = st.session_state.plans_actifs.get(cle_plan)
+
+  # Vérifie si TP3 du plan existant est franchi
+  tp3_franchi_plan = False
+  if plan_existant is not None:
+    if plan_existant["est_hausse"]:
+      tp3_franchi_plan = prix_v >= plan_existant["tp3"] or liq["haut_recent"] >= plan_existant["tp3"]
+    else:
+      tp3_franchi_plan = prix_v <= plan_existant["tp3"] or liq["bas_recent"] <= plan_existant["tp3"]
+
+  # Garde l'affichage de départ tant que TP3 n'est pas franchi (et même sens)
+  if plan_existant is not None and not tp3_franchi_plan and plan_existant["est_hausse"] == hausse_b:
+    entree_v = plan_existant["entree"]
+    tp1_v = plan_existant["tp1"]
+    tp2_v = plan_existant["tp2"]
+    tp3_v = plan_existant["tp3"]
+    lim_v = plan_existant["limite"]
+    stop_v = plan_existant["stop"]
+    direction_txt = plan_existant["direction"]
+  else:
+    entree_v = prix_v
+    if hausse_b:
+      tp1_v = max(entree_v + pas_secours, bsl[0])
+      tp2_v = max(tp1_v + pas_secours * 0.7, bsl[1])
+      tp3_v = max(tp2_v + pas_secours * 0.7, bsl[2])
+      lim_v = tp1_v
+      stop_v = max(0.0001, entree_v - dist_s)
+      direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
+    else:
+      tp1_v = max(0.0001, min(entree_v - pas_secours, ssl[0]))
+      tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.7, ssl[1]))
+      tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.7, ssl[2]))
+      lim_v = tp1_v
+      stop_v = entree_v + dist_s
+      direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
+
+    st.session_state.plans_actifs[cle_plan] = {
+        "est_hausse": hausse_b,
+        "entree": entree_v,
+        "tp1": tp1_v,
+        "tp2": tp2_v,
+        "tp3": tp3_v,
+        "limite": lim_v,
+        "stop": stop_v,
+        "direction": direction_txt,
+    }
+    tp3_franchi_plan = False
+
+  marge_alerte = max(atr_v * 0.30, prix_v * 0.0015)
   if hausse_b:
-    tp1_v = max(entree_v + pas_secours, bsl[0])
-    tp2_v = max(tp1_v + pas_secours * 0.7, bsl[1])
-    tp3_v = max(tp2_v + pas_secours * 0.7, bsl[2])
-    lim_v = tp1_v
-    stop_v = max(0.0001, entree_v - dist_s)
-    direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
     invalidation_touchee = prix_v <= stop_v
+    invalidation_proche = (not invalidation_touchee) and (prix_v <= stop_v + marge_alerte)
+  else:
+    invalidation_touchee = prix_v >= stop_v
+    invalidation_proche = (not invalidation_touchee) and (prix_v >= stop_v - marge_alerte)
+
+  if invalidation_touchee:
     invalidation_txt = (
-        f"INVALIDATION TOUCHÉE ({formater_prix(stop_v)}) — ARRÊTER DE MISER / COUPER"
-        if invalidation_touchee
-        else f"Invalidation à {formater_prix(stop_v)} (NON TOUCHÉE — continuer vers TP1/TP2/TP3 si pas de blocage)"
+        f"NE PLUS MISER — INVALIDATION / STOP TOUCHÉE ({formater_prix(stop_v)})"
+    )
+  elif invalidation_proche:
+    invalidation_txt = (
+        f"ATTENTION : TRÈS PROCHE DE L'INVALIDATION ({formater_prix(stop_v)}) — PRUDENCE"
     )
   else:
-    tp1_v = max(0.0001, min(entree_v - pas_secours, ssl[0]))
-    tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.7, ssl[1]))
-    tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.7, ssl[2]))
-    lim_v = tp1_v
-    stop_v = entree_v + dist_s
-    direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
-    invalidation_touchee = prix_v >= stop_v
     invalidation_txt = (
-        f"INVALIDATION TOUCHÉE ({formater_prix(stop_v)}) — ARRÊTER DE MISER / COUPER"
-        if invalidation_touchee
-        else f"Invalidation à {formater_prix(stop_v)} (NON TOUCHÉE — continuer vers TP1/TP2/TP3 si pas de blocage)"
+        f"Invalidation à {formater_prix(stop_v)} (NON TOUCHÉE — plan de départ maintenu jusqu'à TP3)"
     )
 
   risque_v = reservoir * (risque_pct / 100.0)
@@ -557,6 +657,7 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
   return {
       "df": df_out,
       "prix": prix_v,
+      "offset": offset,
       "entree": entree_v,
       "tp1": tp1_v,
       "tp2": tp2_v,
@@ -570,12 +671,15 @@ def calculer_actif_auto(symbole: str, offset: float = 0.0) -> dict | None:
       "direction": direction_txt,
       "invalidation": invalidation_txt,
       "invalidation_touchee": invalidation_touchee,
-      "bougies_lock": bougies_lock,
+      "invalidation_proche": invalidation_proche,
+      "tp3_franchi": tp3_franchi_plan,
+      "bougies_validees": bougies_validees,
+      "trois_validees": trois_validees,
       "liq": liq,
   }
 
 
-cible_courante = calculer_actif_auto(actif_cible, decalage_prix)
+cible_courante = calculer_actif_auto(actif_cible)
 if cible_courante is None:
   st.error(f"Impossible de charger les bougies pour {actif_cible}.")
   st.stop()
@@ -605,7 +709,11 @@ elif rsi_valeur <= 30:
 else:
   zone_rsi_texte = f"Neutre ({rsi_valeur:.1f})"
 
-st.markdown(f"### 📊 {actif_cible} — {formater_prix(prix_act)} | 🕒 {heure_exacte}")
+st.markdown(
+    f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
+    f"<span style='font-size:0.85rem;color:#94a3b8;'>(décalage : {cible_courante['offset']:+.2f})</span> | 🕒 {heure_exacte}",
+    unsafe_allow_html=True,
+)
 
 if not est_ouvert and bloquer_si_ferme:
   st.markdown(
@@ -636,6 +744,15 @@ if cible_courante["invalidation_touchee"]:
       """,
       unsafe_allow_html=True,
   )
+elif cible_courante["invalidation_proche"]:
+  st.markdown(
+      f"""
+      <div class="box-inv-warn">
+        ⚠️ {cible_courante['invalidation']}
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
 else:
   st.markdown(
       f"""
@@ -646,24 +763,39 @@ else:
       unsafe_allow_html=True,
   )
 
+if cible_courante["tp3_franchi"]:
+  st.markdown(
+      f"""
+      <div class="box-tp3-done">
+        🏆 TP3 ({formater_prix(tp3_auto)}) FRANCHI — Cycle complet atteint, tu peux préparer un nouveau plan.
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
 tag_html = (
     f'<span class="tag-up">▲ {direction_aff}</span>'
     if est_hausse
     else f'<span class="tag-down">▼ {direction_aff}</span>'
+)
+etat_3b_txt = (
+    '<span class="badge-vert">3/3 bougies validées ✓ (actif)</span>'
+    if cible_courante["trois_validees"]
+    else f'<span style="color:#94a3b8;">Bougies validées : {cible_courante["bougies_validees"]}/3</span>'
 )
 
 st.markdown(
     f"""
     <div class="box-signal">
       {tag_html}
-      <b>{liq_info['structure_txt']}</b> — <span style="color:#94a3b8;">Bougies verrou : {cible_courante['bougies_lock']}/3</span>
+      <b>{liq_info['structure_txt']}</b> — {etat_3b_txt}
       <div class="chips">
         <div class="chip">🎯 <b>Entrée auto :</b> {formater_prix(entree_auto)}</div>
         <div class="chip">✅ <b>Limite auto (= TP1) :</b> {formater_prix(lim_auto)}</div>
         <div class="chip">🛑 <b>Stop auto (protecteur) :</b> {formater_prix(stop_auto)}</div>
         <div class="chip">🎯 <b>TP1 (1re clôture) :</b> {formater_prix(tp1_auto)}</div>
         <div class="chip">🔁 <b>TP2 (relance si TP1 ok) :</b> {formater_prix(tp2_auto)}</div>
-        <div class="chip">⚡ <b>TP3 (extension incertaine) :</b> {formater_prix(tp3_auto)}</div>
+        <div class="chip">⚡ <b>TP3 (fin de cycle) :</b> {formater_prix(tp3_auto)}</div>
         <div class="chip">📈 <b>RSI (14) :</b> {zone_rsi_texte}</div>
       </div>
     </div>
@@ -828,7 +960,7 @@ fig.add_hline(
     y=tp3_auto,
     line_dash="dot",
     line_color="#fb923c",
-    annotation_text=f"TP3 (incertain) {formater_prix(tp3_auto)}",
+    annotation_text=f"TP3 (fin de cycle) {formater_prix(tp3_auto)}",
     annotation_position="bottom right",
     row=1,
     col=1,
@@ -937,24 +1069,22 @@ st.plotly_chart(fig, use_container_width=True)
 with st.expander("Autres actifs (Or, Brent, BTC, ETF)", expanded=False):
   lignes_autres = []
   for sym in tickers:
-    d = (
-        cible_courante
-        if sym == actif_cible
-        else calculer_actif_auto(sym, decalage_prix)
-    )
+    d = cible_courante if sym == actif_cible else calculer_actif_auto(sym)
     st_m = statut_marche_actif(sym, dt_actuel)
     if d is not None:
       lignes_autres.append({
           "Actif": sym,
           "Marché": "OUVERT" if st_m["ouvert"] else "FERMÉ",
+          "Décalage": f"{d['offset']:+.2f}",
           "Prix": formater_prix(d["prix"]),
           "Scénario": d["direction"],
-          "Invalidation": "TOUCHÉE" if d["invalidation_touchee"] else "OK",
+          "3 bougies": f"{d['bougies_validees']}/3",
+          "Invalidation": "TOUCHÉE" if d["invalidation_touchee"] else ("PROCHE" if d["invalidation_proche"] else "OK"),
+          "TP3": "FRANCHI" if d["tp3_franchi"] else formater_prix(d["tp3"]),
           "Entrée": formater_prix(d["entree"]),
           "Limite (=TP1)": formater_prix(d["limite"]),
           "Stop": formater_prix(d["stop"]),
           "TP2": formater_prix(d["tp2"]),
-          "TP3": formater_prix(d["tp3"]),
       })
   if lignes_autres:
     st.dataframe(
