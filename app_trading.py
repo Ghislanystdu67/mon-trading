@@ -269,7 +269,7 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=0.5)
+@st.cache_data(ttl=0.25)
 def charger_donnees_brutes(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
   try:
     df_tmp = yf.download(
@@ -420,12 +420,13 @@ def calculer_liquidite_et_structure(
   derniers_closes = closes[-4:] if n >= 4 else closes
   derniers_opens = opens[-4:] if n >= 4 else opens
   bougies_vertes_4 = int(np.sum(derniers_closes >= derniers_opens))
+  pente_2 = float(closes[-1] - closes[-2]) if n >= 2 else 0.0
   pente_3 = float(closes[-1] - closes[-3]) if n >= 3 else 0.0
   dernier_haut_3 = float(np.max(highs[-4:-1])) if n >= 4 else float(highs[-1])
   dernier_bas_3 = float(np.min(lows[-4:-1])) if n >= 4 else float(lows[-1])
 
-  cassure_hausse = float(closes[-1]) > dernier_haut_3 and pente_3 > 0
-  cassure_baisse = float(closes[-1]) < dernier_bas_3 and pente_3 < 0
+  cassure_hausse = float(closes[-1]) > dernier_haut_3 and (pente_3 > 0 or pente_2 > 0)
+  cassure_baisse = float(closes[-1]) < dernier_bas_3 and (pente_3 < 0 or pente_2 < 0)
 
   ema_court = float(
       EMAIndicator(close=df["Close"], window=9).ema_indicator().iloc[-1]
@@ -441,13 +442,12 @@ def calculer_liquidite_et_structure(
   retournement_rapide = bool(
       cassure_hausse
       or cassure_baisse
-      or (bougies_vertes_4 >= 3 and delta_rsi > 2.5 and pente_3 > 0)
-      or (bougies_vertes_4 <= 1 and delta_rsi < -2.5 and pente_3 < 0)
+      or (bougies_vertes_4 >= 3 and delta_rsi > 2.0 and (pente_3 > 0 or pente_2 > 0))
+      or (bougies_vertes_4 <= 1 and delta_rsi < -2.0 and (pente_3 < 0 or pente_2 < 0))
   )
 
-  # La poussée des bougies et les cassures pèsent davantage qu'un RSI extrême isolé
   score_hausse = 0
-  if pente_3 > 0:
+  if pente_3 > 0 or pente_2 > 0:
     score_hausse += 2
   if bougies_vertes_4 >= 3:
     score_hausse += 2
@@ -459,7 +459,7 @@ def calculer_liquidite_et_structure(
     score_hausse += 1
 
   score_baisse = 0
-  if pente_3 < 0:
+  if pente_3 < 0 or pente_2 < 0:
     score_baisse += 2
   if bougies_vertes_4 <= 1:
     score_baisse += 2
@@ -476,10 +476,10 @@ def calculer_liquidite_et_structure(
   elif cassure_hausse or (pente_3 > 0 and bougies_vertes_4 >= 3):
     sens_brut = True
     structure_txt = "Poussée haussière prioritaire sur les bougies → vers BSL / TP"
-  elif pente_3 < 0 and ema_court <= ema_21 * 1.001:
+  elif (pente_3 < 0 or pente_2 < 0) and ema_court <= ema_21 * 1.001:
     sens_brut = False
     structure_txt = "Baisse prioritaire sur les bougies (malgré RSI bas)"
-  elif pente_3 > 0 and ema_court >= ema_21 * 0.999:
+  elif (pente_3 > 0 or pente_2 > 0) and ema_court >= ema_21 * 0.999:
     sens_brut = True
     structure_txt = "Hausse prioritaire sur les bougies (malgré RSI haut)"
   else:
@@ -546,12 +546,12 @@ simuler_3_3 = st.sidebar.checkbox(
 
 horizon_choix = st.sidebar.selectbox(
     "Bougies",
-    options=["15m (rapide)", "1h (moyen)", "1d (swing)"],
+    options=["1h (moyen)", "15m (rapide)", "1d (swing)"],
     index=0,
 )
 config_horizon = {
-    "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 0.85},
     "1h (moyen)": {"periode": "2mo", "intervalle": "1h", "mult_stop": 0.95},
+    "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 0.85},
     "1d (swing)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.10},
 }
 cfg = config_horizon[horizon_choix]
@@ -689,11 +689,11 @@ def calculer_actif_auto(symbole: str) -> dict | None:
     invalidation_proche = (not invalidation_touchee) and (prix_v <= stop_v + marge_alerte)
     proba_fav = min(92, max(55, 52 + liq["score_hausse"] * 4 + (8 if trois_validees else 0)))
     scenario_favori = (
-        f"HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)} / TP2 {formater_prix(tp2_v)} "
+        f"HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)} → TP2 {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} "
         f"(indice favorable : {proba_fav}%)"
     )
     scenarios = [
-        f"Scénario 1 (Favorisé BUY) : poursuite vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
+        f"Scénario 1 (Favorisé BUY) : poussée vers TP1 ({formater_prix(tp1_v)}), puis extension TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
         f"Scénario 2 (Continuation BSL) : cassure nette au-dessus de BSL1 ({formater_prix(bsl[0])}) pour accélérer la hausse.",
         f"Scénario 3 (Alternatif / Invalidation) : passage sous {formater_prix(stop_v)} → scénario BUY annulé, passer en observation/SELL.",
     ]
@@ -702,11 +702,11 @@ def calculer_actif_auto(symbole: str) -> dict | None:
     invalidation_proche = (not invalidation_touchee) and (prix_v >= stop_v - marge_alerte)
     proba_fav = min(92, max(55, 52 + liq["score_baisse"] * 4 + (8 if trois_validees else 0)))
     scenario_favori = (
-        f"BAISSE (SELL) vers TP1 {formater_prix(tp1_v)} / TP2 {formater_prix(tp2_v)} "
+        f"BAISSE (SELL) vers TP1 {formater_prix(tp1_v)} → TP2 {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} "
         f"(indice favorable : {proba_fav}%)"
     )
     scenarios = [
-        f"Scénario 1 (Favorisé SELL) : poursuite vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
+        f"Scénario 1 (Favorisé SELL) : poussée vers TP1 ({formater_prix(tp1_v)}), puis extension TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
         f"Scénario 2 (Continuation SSL) : cassure nette sous SSL1 ({formater_prix(ssl[0])}) pour accélérer la baisse.",
         f"Scénario 3 (Alternatif / Invalidation) : reprise au-dessus de {formater_prix(stop_v)} → scénario SELL annulé, passer en observation/BUY.",
     ]
@@ -983,103 +983,97 @@ fig.add_trace(
     col=1,
 )
 
-for idx_b, b_lv in enumerate(liq_info["bsl"], start=1):
+# Lignes BSL / SSL épurées au zoom (détails visibles dans la Liquidity Map et au survol)
+for b_lv in liq_info["bsl"]:
   fr_b = est_bsl_franchi(b_lv, prix_act, liq_info["haut_recent"])
-  col_b = "#34d399" if fr_b else "#f87171"
-  lbl_b = f"BSL{idx_b} {formater_prix(b_lv)} ({'FRANCHI' if fr_b else 'NON ATTEINT'})"
+  col_b = "rgba(52, 211, 153, 0.45)" if fr_b else "rgba(248, 113, 113, 0.45)"
   fig.add_hline(
       y=b_lv,
       line_dash="dot",
+      line_width=1.2,
       line_color=col_b,
-      annotation_text=lbl_b,
-      annotation_position="top right",
       row=1,
       col=1,
   )
 
-for idx_s, s_lv in enumerate(liq_info["ssl"], start=1):
+for s_lv in liq_info["ssl"]:
   fr_s = est_ssl_franchi(s_lv, prix_act, liq_info["bas_recent"])
-  col_s = "#f87171" if fr_s else "#34d399"
-  lbl_s = f"SSL{idx_s} {formater_prix(s_lv)} ({'CASSÉ' if fr_s else 'NON ATTEINT'})"
+  col_s = "rgba(248, 113, 113, 0.45)" if fr_s else "rgba(52, 211, 153, 0.45)"
   fig.add_hline(
       y=s_lv,
       line_dash="dot",
+      line_width=1.2,
       line_color=col_s,
-      annotation_text=lbl_s,
-      annotation_position="bottom right",
       row=1,
       col=1,
   )
 
-couleur_sens = "#34d399" if est_hausse else "#f87171"
-offset_fin = (
-    (df_cible.index[-1] - df_cible.index[-2]) * 6
+# Trajectoire imaginée de la courbe vers TP1 -> TP2 -> TP3
+pas_temps = (
+    df_cible.index[-1] - df_cible.index[-2]
     if len(df_cible) >= 2
-    else pd.Timedelta(hours=6)
+    else pd.Timedelta(hours=1)
 )
-fig.add_annotation(
-    x=df_cible.index[-1] + offset_fin,
-    y=float(tp1_auto),
-    ax=df_cible.index[-1],
-    ay=prix_act,
-    xref="x",
-    yref="y",
-    axref="x",
-    ayref="y",
-    showarrow=True,
-    arrowhead=3,
-    arrowsize=1.5,
-    arrowwidth=2.6,
-    arrowcolor=couleur_sens,
-    text="MONTE ▲" if est_hausse else "DESCEND ▼",
-    font=dict(color=couleur_sens, size=12),
-    yshift=14 if est_hausse else -16,
+x_proj = [
+    df_cible.index[-1],
+    df_cible.index[-1] + pas_temps * 3,
+    df_cible.index[-1] + pas_temps * 6,
+    df_cible.index[-1] + pas_temps * 9,
+]
+y_proj = [prix_act, float(tp1_auto), float(tp2_auto), float(tp3_auto)]
+couleur_sens = "#34d399" if est_hausse else "#f87171"
+
+fig.add_trace(
+    go.Scatter(
+        x=x_proj,
+        y=y_proj,
+        mode="lines+markers",
+        name="Trajectoire imaginée (TP1→TP3)",
+        line=dict(color=couleur_sens, width=2.4, dash="dash"),
+        marker=dict(size=7, color=couleur_sens),
+    ),
     row=1,
     col=1,
 )
 
+# Paliers clés sans surcharge de texte au zoom
 fig.add_hline(
     y=entree_auto,
     line_dash="solid",
+    line_width=1.5,
     line_color="#60a5fa",
-    annotation_text=f"Entrée {formater_prix(entree_auto)}",
-    annotation_position="top left",
     row=1,
     col=1,
 )
 fig.add_hline(
     y=lim_auto,
     line_dash="dash",
+    line_width=1.8,
     line_color="#34d399",
-    annotation_text=f"Limite (=TP1) {formater_prix(lim_auto)}",
-    annotation_position="top left",
     row=1,
     col=1,
 )
 fig.add_hline(
     y=stop_auto,
     line_dash="dash",
+    line_width=1.8,
     line_color="#f87171",
-    annotation_text=f"Stop {formater_prix(stop_auto)}",
-    annotation_position="bottom left",
     row=1,
     col=1,
 )
 fig.add_hline(
     y=tp2_auto,
     line_dash="dot",
+    line_width=1.5,
     line_color="#facc15",
-    annotation_text=f"TP2 (relance) {formater_prix(tp2_auto)}",
-    annotation_position="bottom right",
     row=1,
     col=1,
 )
 fig.add_hline(
     y=tp3_auto,
     line_dash="dot",
+    line_width=1.5,
     line_color="#fb923c",
-    annotation_text=f"TP3 (fin de cycle) {formater_prix(tp3_auto)}",
-    annotation_position="bottom right",
     row=1,
     col=1,
 )
@@ -1114,8 +1108,6 @@ fig.add_hline(
     y=70,
     line_dash="dot",
     line_color="#f87171",
-    annotation_text="Surachat (70)",
-    annotation_position="top left",
     row=2,
     col=1,
 )
@@ -1123,8 +1115,6 @@ fig.add_hline(
     y=50,
     line_dash="dash",
     line_color="#94a3b8",
-    annotation_text="Neutre (50)",
-    annotation_position="top left",
     row=2,
     col=1,
 )
@@ -1132,8 +1122,6 @@ fig.add_hline(
     y=30,
     line_dash="dot",
     line_color="#34d399",
-    annotation_text="Survente (30)",
-    annotation_position="bottom left",
     row=2,
     col=1,
 )
