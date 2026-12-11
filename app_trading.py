@@ -166,8 +166,30 @@ if "plans_actifs" not in st.session_state:
   st.session_state.plans_actifs = {}
 if "dernier_df_valide" not in st.session_state:
   st.session_state.dernier_df_valide = {}
+
+
+def lire_float_url(cle: str, defaut: float = 0.0) -> float:
+  try:
+    val = st.query_params.get(cle)
+    if val is None:
+      return defaut
+    return float(str(val).replace(",", "."))
+  except Exception:
+    return defaut
+
+
 if "ecarts_par_actif" not in st.session_state:
-  st.session_state.ecarts_par_actif = {}
+  st.session_state.ecarts_par_actif = {
+      "GC=F": lire_float_url("off_gc", 0.0),
+      "BTC-USD": lire_float_url("off_btc", 0.0),
+      "BZ=F": lire_float_url("off_bz", 0.0),
+  }
+
+
+def sauvegarder_ecarts_dans_url() -> None:
+  st.query_params["off_gc"] = f"{float(st.session_state.ecarts_par_actif.get('GC=F', 0.0)):.4f}"
+  st.query_params["off_btc"] = f"{float(st.session_state.ecarts_par_actif.get('BTC-USD', 0.0)):.4f}"
+  st.query_params["off_bz"] = f"{float(st.session_state.ecarts_par_actif.get('BZ=F', 0.0)):.4f}"
 
 
 def maintenant_paris() -> datetime:
@@ -197,8 +219,8 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
   if cat == "crypto":
     return {
         "ouvert": True,
-        "label": "OUVERT H24 — 7j/7 (Flux continu)",
-        "detail": "Marché crypto ouvert en permanence, week-end compris.",
+        "label": "OUVERT H24 — 7j/7 (Flux crypto continu)",
+        "detail": "Marché crypto actif dès qu'il y a internet, même le week-end.",
     }
 
   if cat in {"or", "petrole"}:
@@ -427,7 +449,6 @@ def calculer_liquidite_et_structure(
   dernier_haut_3 = float(np.max(highs[-4:-1])) if n >= 4 else float(highs[-1])
   dernier_bas_3 = float(np.min(lows[-4:-1])) if n >= 4 else float(lows[-1])
 
-  # Seuil anti-bascule rapide pour éviter les allers-retours BUY/SELL sur micro-bruit
   seuil_bascule = max(atr_v * 0.22, prix_act * 0.0008)
   cassure_hausse = float(closes[-1]) > dernier_haut_3 + seuil_bascule and pente_3 > 0
   cassure_baisse = float(closes[-1]) < dernier_bas_3 - seuil_bascule and pente_3 < 0
@@ -474,7 +495,6 @@ def calculer_liquidite_et_structure(
   if rsi_act <= 50:
     score_baisse += 1
 
-  # Ralentissement récent mesuré sur les dernières bougies
   corps_moyen_3 = (
       float(np.mean(np.abs(closes[-4:-1] - opens[-4:-1])))
       if n >= 4
@@ -489,7 +509,6 @@ def calculer_liquidite_et_structure(
     sens_brut = True
     structure_txt = "Poussée haussière confirmée sur les bougies → vers BSL / TP"
   elif sens_precedent is not None and not retournement_rapide and abs(score_hausse - score_baisse) <= 1:
-    # Maintient le sens en cours tant qu'il n'y a pas de vraie cassure ni d'écart net
     sens_brut = sens_precedent
     structure_txt = (
         "Hausse maintenue (zone tampon active, sans bascule brusque)"
@@ -533,17 +552,9 @@ config_horizon = {
     "1d (swing)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.10},
 }
 
-st.sidebar.header("1. Actif & Prix réel courtier")
-liste_brute = st.sidebar.text_area(
-    "Liste (séparés par virgule)",
-    value="GC=F, BTC-USD, BZ=F, SOL-USD, SPY, QQQ, GLD",
-    height=72,
-)
-tickers = [t.strip().upper() for t in liste_brute.split(",") if t.strip()]
-if not tickers:
-  tickers = ["GC=F", "BTC-USD", "BZ=F"]
-
-actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
+st.sidebar.header("1. Les 3 actifs & Prix réel courtier")
+tickers = ["GC=F", "BTC-USD", "BZ=F"]
+actif_cible = st.sidebar.selectbox("Actif affiché à l'écran", options=tickers, index=0)
 
 horizon_choix = st.sidebar.selectbox(
     "Bougies",
@@ -556,27 +567,46 @@ df_brut_cible = charger_donnees(actif_cible, cfg["periode"], cfg["intervalle"])
 prix_brut_courant = (
     float(df_brut_cible["Close"].iloc[-1]) if not df_brut_cible.empty else 0.0
 )
-ecart_enregistre = float(st.session_state.ecarts_par_actif.get(actif_cible, 0.0))
 
-prix_courtier_saisi = st.sidebar.number_input(
+cle_champ_courtier = f"champ_prix_courtier_{actif_cible}"
+ecart_actuel_actif = float(st.session_state.ecarts_par_actif.get(actif_cible, 0.0))
+
+if cle_champ_courtier not in st.session_state:
+  st.session_state[cle_champ_courtier] = (
+      round(prix_brut_courant + ecart_actuel_actif, 2) if prix_brut_courant > 0 else 0.0
+  )
+
+
+def synchroniser_ecart_courtier() -> None:
+  val_saisie = float(st.session_state.get(cle_champ_courtier, 0.0))
+  if prix_brut_courant > 0 and val_saisie > 0:
+    st.session_state.ecarts_par_actif[actif_cible] = float(val_saisie - prix_brut_courant)
+    sauvegarder_ecarts_dans_url()
+    st.session_state.plans_actifs.clear()
+
+
+st.sidebar.number_input(
     f"Prix réel courtier ({actif_cible})",
-    value=float(prix_brut_courant + ecart_enregistre) if prix_brut_courant > 0 else 0.0,
     step=0.01,
-    format="%.4f",
+    format="%.2f",
+    key=cle_champ_courtier,
+    on_change=synchroniser_ecart_courtier,
 )
-if st.sidebar.button("Appliquer ce prix réel en live"):
-  if prix_brut_courant > 0 and prix_courtier_saisi > 0:
-    st.session_state.ecarts_par_actif[actif_cible] = float(
-        prix_courtier_saisi - prix_brut_courant
-    )
-    st.rerun()
 
-if ecart_enregistre != 0.0:
+if st.sidebar.button("Appliquer ce prix réel en live"):
+  synchroniser_ecart_courtier()
+  st.rerun()
+
+if ecart_actuel_actif != 0.0:
   st.sidebar.caption(
-      f"Écart mémorisé sur {actif_cible} : {ecart_enregistre:+.4f} (suivi live actif)"
+      f"Écart conservé sur {actif_cible} : {ecart_actuel_actif:+.2f} (suit en live dans le lien)"
   )
   if st.sidebar.button("Réinitialiser l'écart"):
-    st.session_state.ecarts_par_actif.pop(actif_cible, None)
+    st.session_state.ecarts_par_actif[actif_cible] = 0.0
+    sauvegarder_ecarts_dans_url()
+    if prix_brut_courant > 0:
+      st.session_state[cle_champ_courtier] = round(prix_brut_courant, 2)
+    st.session_state.plans_actifs.clear()
     st.rerun()
 
 bloquer_si_ferme = st.sidebar.checkbox(
@@ -597,13 +627,13 @@ reservoir = st.sidebar.number_input(
     "Fonds disponibles (€)", min_value=1.0, value=48.36, step=1.0
 )
 risque_pct = st.sidebar.slider(
-    "Risque / trade (%)", min_value=0.5, max_value=10.0, value=2.0, step=0.5
+    "Risque / trade (%)", min_value=0.5, max_value=10.0, value=1.5, step=0.5
 )
 
 st.sidebar.header("3. Flux automatique H24 7j/7")
 vitesse_sec = st.sidebar.selectbox(
     "Mode auto sans intervention",
-    options=[0.5, 1.0, 2.0, 5.0, 0.0],
+    options=[2.0, 0.5, 1.0, 5.0, 0.0],
     format_func=lambda x: (
         "Pause manuelle"
         if x == 0.0
@@ -694,7 +724,6 @@ def calculer_actif_auto(symbole: str) -> dict | None:
     stop_v = plan_existant["stop"]
     direction_txt = plan_existant["direction"]
 
-    # Réajustement dynamique de TP2 et TP3 si TP1 est atteint selon ralentissement ou poussée
     if tp1_atteint_plan:
       facteur_allure = 0.55 if liq["ralentissement"] else 1.15
       if hausse_b:
@@ -848,7 +877,7 @@ else:
 
 st.markdown(
     f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
-    f"<span style='font-size:0.85rem;color:#94a3b8;'>(écart : {cible_courante['offset']:+.4f})</span> | 🕒 {heure_exacte}",
+    f"<span style='font-size:0.85rem;color:#94a3b8;'>(écart : {cible_courante['offset']:+.2f})</span> | 🕒 {heure_exacte}",
     unsafe_allow_html=True,
 )
 
