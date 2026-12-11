@@ -15,7 +15,7 @@ import yfinance as yf
 PARIS_TZ = ZoneInfo("Europe/Paris")
 
 st.set_page_config(
-    page_title="Trading Live — Brent, Or, BTC & Paliers",
+    page_title="Trading Live — Or, BTC, Brent & Paliers",
     page_icon="📊",
     layout="wide",
 )
@@ -41,6 +41,15 @@ st.markdown(
         border-radius: 14px;
         padding: 12px 14px;
         margin: 6px 0 12px 0;
+      }
+      .box-favori {
+        background: rgba(59, 130, 246, 0.14);
+        border: 1px solid #3b82f6;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        color: #dbeafe;
+        font-size: 0.92rem;
       }
       .box-liq {
         background: #0f172a;
@@ -436,6 +445,30 @@ def calculer_liquidite_et_structure(
       or (bougies_vertes_4 <= 1 and delta_rsi < -2.5 and pente_3 < 0)
   )
 
+  score_hausse = 0
+  if pente_3 > 0:
+    score_hausse += 1
+  if bougies_vertes_4 >= 3:
+    score_hausse += 1
+  if ema_court >= ema_21:
+    score_hausse += 1
+  if rsi_act >= 50:
+    score_hausse += 1
+  if cassure_hausse:
+    score_hausse += 1
+
+  score_baisse = 0
+  if pente_3 < 0:
+    score_baisse += 1
+  if bougies_vertes_4 <= 1:
+    score_baisse += 1
+  if ema_court <= ema_21:
+    score_baisse += 1
+  if rsi_act <= 50:
+    score_baisse += 1
+  if cassure_baisse:
+    score_baisse += 1
+
   if cassure_hausse or (pente_3 > 0 and ema_court >= ema_21 * 0.999 and rsi_act >= 44.0):
     sens_brut = True
     structure_txt = "Accélération haussière sur les dernières bougies → vers BSL / TP"
@@ -443,7 +476,7 @@ def calculer_liquidite_et_structure(
     sens_brut = False
     structure_txt = "Accélération baissière sur les dernières bougies → vers SSL / TP"
   else:
-    sens_brut = bool(pente_3 >= 0)
+    sens_brut = bool(score_hausse >= score_baisse)
     structure_txt = (
         "Reprise courte en cours (surveillance résistance BSL)"
         if sens_brut
@@ -455,6 +488,8 @@ def calculer_liquidite_et_structure(
       "ssl": ssl_3,
       "sens_brut": sens_brut,
       "retournement_rapide": retournement_rapide,
+      "score_hausse": score_hausse,
+      "score_baisse": score_baisse,
       "ema_21": ema_court,
       "ema_50": ema_21,
       "rsi_act": rsi_act,
@@ -467,12 +502,12 @@ def calculer_liquidite_et_structure(
 st.sidebar.header("1. Actifs & Décalages courtier")
 liste_brute = st.sidebar.text_area(
     "Liste (séparés par virgule)",
-    value="GC=F, BZ=F, BTC-USD, SOL-USD, SPY, QQQ, GLD",
+    value="GC=F, BTC-USD, BZ=F, SOL-USD, SPY, QQQ, GLD",
     height=72,
 )
 tickers = [t.strip().upper() for t in liste_brute.split(",") if t.strip()]
 if not tickers:
-  tickers = ["GC=F", "BZ=F", "BTC-USD"]
+  tickers = ["GC=F", "BTC-USD", "BZ=F"]
 
 actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
 
@@ -645,6 +680,11 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   if hausse_b:
     invalidation_touchee = prix_v <= stop_v
     invalidation_proche = (not invalidation_touchee) and (prix_v <= stop_v + marge_alerte)
+    proba_fav = min(92, max(52, 50 + liq["score_hausse"] * 8 + (10 if trois_validees else 0)))
+    scenario_favori = (
+        f"HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)} / TP2 {formater_prix(tp2_v)} "
+        f"(indice favorable : {proba_fav}%)"
+    )
     scenarios = [
         f"Scénario 1 (Principal BUY) : montée vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
         f"Scénario 2 (Continuation BSL) : cassure nette au-dessus de BSL1 ({formater_prix(bsl[0])}) pour accélérer la hausse.",
@@ -653,6 +693,11 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   else:
     invalidation_touchee = prix_v >= stop_v
     invalidation_proche = (not invalidation_touchee) and (prix_v >= stop_v - marge_alerte)
+    proba_fav = min(92, max(52, 50 + liq["score_baisse"] * 8 + (10 if trois_validees else 0)))
+    scenario_favori = (
+        f"BAISSE (SELL) vers TP1 {formater_prix(tp1_v)} / TP2 {formater_prix(tp2_v)} "
+        f"(indice favorable : {proba_fav}%)"
+    )
     scenarios = [
         f"Scénario 1 (Principal SELL) : baisse vers TP1 ({formater_prix(tp1_v)}) puis relance TP2 ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)}).",
         f"Scénario 2 (Continuation SSL) : cassure nette sous SSL1 ({formater_prix(ssl[0])}) pour accélérer la baisse.",
@@ -698,6 +743,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       "tp3_franchi": tp3_franchi_plan,
       "bougies_validees": bougies_validees,
       "trois_validees": trois_validees,
+      "scenario_favori": scenario_favori,
       "scenarios": scenarios,
       "liq": liq,
   }
@@ -796,6 +842,15 @@ if cible_courante["tp3_franchi"]:
       """,
       unsafe_allow_html=True,
   )
+
+st.markdown(
+    f"""
+    <div class="box-favori">
+      ⭐ <b>Scénario favorisé (le plus probable) :</b> {cible_courante['scenario_favori']}
+    </div>
+    """,
+    unsafe_allow_html=True,
+)
 
 tag_html = (
     f'<span class="tag-up">▲ {direction_aff}</span>'
@@ -921,7 +976,6 @@ fig.add_trace(
     col=1,
 )
 
-# Affichage des BSL et SSL sur le graphique en vert (franchi/ok) ou rouge (non atteint/cassé)
 for idx_b, b_lv in enumerate(liq_info["bsl"], start=1):
   fr_b = est_bsl_franchi(b_lv, prix_act, liq_info["haut_recent"])
   col_b = "#34d399" if fr_b else "#f87171"
@@ -1123,7 +1177,7 @@ fig.update_layout(
 )
 st.plotly_chart(fig, use_container_width=True)
 
-with st.expander("Autres actifs (Or, Brent, BTC, ETF)", expanded=False):
+with st.expander("Autres actifs (Or, BTC, Brent, ETF)", expanded=False):
   lignes_autres = []
   for sym in tickers:
     d = cible_courante if sym == actif_cible else calculer_actif_auto(sym)
