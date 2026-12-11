@@ -168,6 +168,8 @@ if "dernier_df_valide" not in st.session_state:
   st.session_state.dernier_df_valide = {}
 if "zoom_pause_active" not in st.session_state:
   st.session_state.zoom_pause_active = False
+if "ecarts_live" not in st.session_state:
+  st.session_state.ecarts_live = {}
 
 
 def maintenant_paris() -> datetime:
@@ -253,7 +255,7 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=1.5)
+@st.cache_data(ttl=0.5)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
 ) -> pd.DataFrame:
@@ -546,7 +548,7 @@ config_horizon = {
     "1d (swing)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.10},
 }
 
-st.sidebar.header("1. Actifs en live")
+st.sidebar.header("1. Actifs & Prix live")
 liste_brute = st.sidebar.text_area(
     "Liste (séparés par virgule)",
     value="GC=F, BTC-USD, BZ=F, SOL-USD, SPY, QQQ",
@@ -564,6 +566,41 @@ horizon_choix = st.sidebar.selectbox(
     index=0,
 )
 cfg = config_horizon[horizon_choix]
+
+df_brut_live = charger_donnees(actif_cible, cfg["periode"], cfg["intervalle"])
+prix_brut_live = (
+    float(df_brut_live["Close"].iloc[-1]) if not df_brut_live.empty else 0.0
+)
+ecart_actif = float(st.session_state.ecarts_live.get(actif_cible, 0.0))
+prix_live_courant = (
+    round(prix_brut_live + ecart_actif, 2) if prix_brut_live > 0 else 0.0
+)
+
+cle_prix_live = f"prix_live_{actif_cible}"
+if cle_prix_live not in st.session_state:
+  st.session_state[cle_prix_live] = prix_live_courant
+
+
+def sync_prix_live() -> None:
+  val_live = float(st.session_state.get(cle_prix_live, 0.0))
+  if prix_brut_live > 0 and val_live > 0:
+    st.session_state.ecarts_live[actif_cible] = float(val_live - prix_brut_live)
+    st.session_state.plans_actifs.clear()
+
+
+st.sidebar.number_input(
+    f"Prix live exact ({actif_cible})",
+    step=0.01,
+    format="%.2f",
+    key=cle_prix_live,
+    on_change=sync_prix_live,
+)
+if ecart_actif != 0.0 and st.sidebar.button("Reprendre le flux brut direct"):
+  st.session_state.ecarts_live.pop(actif_cible, None)
+  if prix_brut_live > 0:
+    st.session_state[cle_prix_live] = round(prix_brut_live, 2)
+  st.session_state.plans_actifs.clear()
+  st.rerun()
 
 bloquer_si_ferme = st.sidebar.checkbox(
     "Alerter automatiquement quand le marché est fermé", value=True
@@ -589,7 +626,7 @@ risque_pct = st.sidebar.slider(
 st.sidebar.header("3. Flux direct & Zoom")
 vitesse_sec = st.sidebar.selectbox(
     "Mise à jour automatique",
-    options=[5.0, 10.0, 2.0, 0.0],
+    options=[2.0, 5.0, 10.0, 0.0],
     format_func=lambda x: (
         "Pause manuelle (zoom libre)"
         if x == 0.0
@@ -608,11 +645,17 @@ if col_z2.button("Actualiser"):
 
 
 def calculer_actif_auto(symbole: str) -> dict | None:
-  df_out = charger_donnees(symbole, cfg["periode"], cfg["intervalle"])
-  if df_out is None or df_out.empty or len(df_out) < 30:
+  df_base = charger_donnees(symbole, cfg["periode"], cfg["intervalle"])
+  if df_base is None or df_base.empty or len(df_base) < 30:
     return None
 
-  df_out = df_out.copy()
+  offset = float(st.session_state.ecarts_live.get(symbole, 0.0))
+  df_out = df_base.copy()
+  if offset != 0.0:
+    for col in ["Open", "High", "Low", "Close"]:
+      if col in df_out.columns:
+        df_out[col] = df_out[col] + offset
+
   close_s = df_out["Close"]
   high_s = df_out["High"]
   low_s = df_out["Low"]
@@ -633,7 +676,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       else prix_v * 0.008
   )
 
-  cle_plan = f"{symbole}|{cfg['intervalle']}"
+  cle_plan = f"{symbole}|{cfg['intervalle']}|{round(offset, 4)}"
   plan_existant = st.session_state.plans_actifs.get(cle_plan)
   sens_prec = (
       bool(plan_existant["est_hausse"]) if plan_existant is not None else None
