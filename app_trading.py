@@ -1,4 +1,5 @@
 from datetime import datetime, time
+import time as pytime
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -6,7 +7,6 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
-import streamlit.components.v1 as components
 from ta.momentum import RSIIndicator
 from ta.trend import EMAIndicator
 from ta.volatility import AverageTrueRange
@@ -168,6 +168,8 @@ if "dernier_df_valide" not in st.session_state:
   st.session_state.dernier_df_valide = {}
 if "zoom_pause_active" not in st.session_state:
   st.session_state.zoom_pause_active = False
+if "ecarts_reperes" not in st.session_state:
+  st.session_state.ecarts_reperes = {}
 
 
 def maintenant_paris() -> datetime:
@@ -253,25 +255,7 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-def recuperer_prix_rapide(symbole: str) -> float | None:
-  try:
-    tkr = yf.Ticker(symbole)
-    fast = getattr(tkr, "fast_info", None)
-    if fast is not None:
-      for attr in ("last_price", "regularMarketPrice", "previousClose"):
-        val = (
-            fast.get(attr)
-            if isinstance(fast, dict)
-            else getattr(fast, attr, None)
-        )
-        if val is not None and pd.notna(val) and float(val) > 0:
-          return float(val)
-  except Exception:
-    pass
-  return None
-
-
-@st.cache_data(ttl=0.5)
+@st.cache_data(ttl=1.5)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
 ) -> pd.DataFrame:
@@ -583,6 +567,37 @@ horizon_choix = st.sidebar.selectbox(
 )
 cfg = config_horizon[horizon_choix]
 
+df_apercu = charger_donnees(actif_cible, cfg["periode"], cfg["intervalle"])
+prix_brut_repere = (
+    float(df_apercu["Close"].iloc[-1])
+    if df_apercu is not None and not df_apercu.empty
+    else 0.0
+)
+ecart_actuel = float(st.session_state.ecarts_reperes.get(actif_cible, 0.0))
+valeur_repere_init = round(prix_brut_repere + ecart_actuel, 4) if prix_brut_repere > 0 else 0.0
+
+prix_repere_saisi = st.sidebar.number_input(
+    "Prix repère manuel (XTB — 0 = auto)",
+    min_value=0.0,
+    value=float(valeur_repere_init),
+    step=0.1 if prix_brut_repere >= 100 else 0.01,
+    format="%.4f",
+    key=f"repere_{actif_cible}",
+)
+
+col_r1, col_r2 = st.sidebar.columns(2)
+if col_r1.button("Caler repère"):
+  if prix_repere_saisi > 0 and prix_brut_repere > 0:
+    st.session_state.ecarts_reperes[actif_cible] = float(
+        prix_repere_saisi - prix_brut_repere
+    )
+    st.session_state.plans_actifs.pop(f"{actif_cible}|{cfg['intervalle']}", None)
+    st.rerun()
+if col_r2.button("Reset repère"):
+  st.session_state.ecarts_reperes.pop(actif_cible, None)
+  st.session_state.plans_actifs.pop(f"{actif_cible}|{cfg['intervalle']}", None)
+  st.rerun()
+
 bloquer_si_ferme = st.sidebar.checkbox(
     "Alerter automatiquement quand le marché est fermé", value=True
 )
@@ -630,7 +645,13 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   if df_base is None or df_base.empty or len(df_base) < 30:
     return None
 
+  offset_repere = float(st.session_state.ecarts_reperes.get(symbole, 0.0))
   df_out = df_base.copy()
+  if offset_repere != 0.0:
+    for col in ("Open", "High", "Low", "Close"):
+      if col in df_out.columns:
+        df_out[col] = df_out[col] + offset_repere
+
   close_s = df_out["Close"]
   high_s = df_out["High"]
   low_s = df_out["Low"]
@@ -644,13 +665,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       high=high_s, low=low_s, close=close_s, window=14
   ).average_true_range()
 
-  prix_bougie = float(close_s.iloc[-1])
-  prix_fast = recuperer_prix_rapide(symbole)
-  prix_v = (
-      prix_fast if (prix_fast is not None and prix_fast > 0) else prix_bougie
-  )
-  ecart_fast = (prix_fast - prix_bougie) if prix_fast is not None else 0.0
-
+  prix_v = float(close_s.iloc[-1])
   atr_v = (
       float(atr_s.iloc[-1])
       if pd.notna(atr_s.iloc[-1]) and atr_s.iloc[-1] > 0
@@ -876,9 +891,8 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   return {
       "df": df_out,
       "prix": prix_v,
-      "prix_bougie": prix_bougie,
-      "prix_fast": prix_fast,
-      "ecart_fast": ecart_fast,
+      "offset_repere": offset_repere,
+      "heure_bougie": pd.Timestamp(df_out.index[-1]).strftime("%d/%m %H:%M"),
       "entree": entree_v,
       "tp1": tp1_v,
       "tp2": tp2_v,
@@ -918,9 +932,6 @@ liq_info = cible_courante["liq"]
 est_hausse = bool(cible_courante["est_hausse"])
 direction_aff = cible_courante["direction"]
 prix_act = cible_courante["prix"]
-prix_bougie_act = cible_courante["prix_bougie"]
-prix_fast_act = cible_courante["prix_fast"]
-ecart_fast_act = cible_courante["ecart_fast"]
 entree_auto = cible_courante["entree"]
 tp1_auto = cible_courante["tp1"]
 tp2_auto = cible_courante["tp2"]
@@ -931,6 +942,7 @@ rsi_valeur = (
     float(liq_info["rsi_act"]) if pd.notna(liq_info["rsi_act"]) else 50.0
 )
 heure_exacte = heure_paris_maintenant()
+offset_act = cible_courante["offset_repere"]
 
 auto_actif_reel = (vitesse_sec > 0) and (not st.session_state.zoom_pause_active)
 etat_flux_txt = (
@@ -946,22 +958,14 @@ elif rsi_valeur <= 30:
 else:
   zone_rsi_texte = f"Neutre ({rsi_valeur:.1f})"
 
-fast_txt = (
-    formater_prix(prix_fast_act)
-    if (prix_fast_act is not None and prix_fast_act > 0)
-    else "—"
-)
-ecart_txt = (
-    f"{ecart_fast_act:+.4f}"
-    if (prix_fast_act is not None and abs(ecart_fast_act) < 100)
-    else f"{ecart_fast_act:+.2f}"
+repere_badge = (
+    f" | 📍 Repère actif ({offset_act:+.4f})" if offset_act != 0.0 else ""
 )
 
 st.markdown(
     f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
-    f"<span style='font-size:0.88rem;color:#94a3b8;'>"
-    f"(Bougie: {formater_prix(prix_bougie_act)} | Fast: {fast_txt} | Écart: {ecart_txt})"
-    f"</span> "
+    f"<span style='font-size:0.85rem;color:#94a3b8;'>"
+    f"(Bougie: {cible_courante['heure_bougie']}{repere_badge})</span> "
     f"| 🕒 {heure_exacte} "
     f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
     unsafe_allow_html=True,
@@ -1103,7 +1107,7 @@ m1, m2, m3, m4 = st.columns(4)
 m1.metric(
     "Prix direct",
     formater_prix(prix_act),
-    delta=f"Bougie : {formater_prix(prix_bougie_act)}",
+    delta=f"Entrée : {formater_prix(entree_auto)}",
     delta_color="off",
 )
 m2.metric(
@@ -1367,20 +1371,5 @@ fig.update_layout(
 st.plotly_chart(fig, use_container_width=True)
 
 if auto_actif_reel:
-  ms = int(float(vitesse_sec) * 1000)
-  components.html(
-      f"""
-      <script>
-        setTimeout(function() {{
-          const doc = window.parent.document;
-          const btns = Array.from(doc.querySelectorAll('button'));
-          const actBtn = btns.find(b => b.innerText && b.innerText.includes('Actualiser'));
-          if (actBtn) {{
-            actBtn.click();
-          }}
-        }}, {ms});
-      </script>
-      """,
-      height=0,
-      width=0,
-  )
+  pytime.sleep(float(vitesse_sec))
+  st.rerun()
