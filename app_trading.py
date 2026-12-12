@@ -170,6 +170,8 @@ if "zoom_pause_active" not in st.session_state:
   st.session_state.zoom_pause_active = False
 if "ecarts_reperes" not in st.session_state:
   st.session_state.ecarts_reperes = {}
+if "vues_zoom_fig" not in st.session_state:
+  st.session_state.vues_zoom_fig = {}
 
 
 def maintenant_paris() -> datetime:
@@ -255,6 +257,18 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
+def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 30) -> bool:
+  if df is None or df.empty or len(df) < min_lignes:
+    return False
+  requis = {"Open", "High", "Low", "Close"}
+  if not requis.issubset(set(df.columns)):
+    return False
+  closes = pd.to_numeric(df["Close"], errors="coerce")
+  if closes.isna().all() or float(closes.iloc[-1]) <= 0:
+    return False
+  return True
+
+
 @st.cache_data(ttl=1.5)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
@@ -281,10 +295,12 @@ def charger_donnees_brutes(
   return df_tmp
 
 
-def charger_donnees(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
+def charger_donnees(
+    symbole: str, periode: str, intervalle: str, min_lignes: int = 30
+) -> pd.DataFrame:
   cle_cache = f"{symbole}|{periode}|{intervalle}"
   df_fresh = charger_donnees_brutes(symbole, periode, intervalle)
-  if not df_fresh.empty and len(df_fresh) >= 30:
+  if verifier_df_valide(df_fresh, min_lignes=min_lignes):
     st.session_state.dernier_df_valide[cle_cache] = df_fresh
     return df_fresh
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
@@ -548,6 +564,11 @@ config_horizon = {
     "1d (swing)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.10},
 }
 
+config_chiffres_rapides = {
+    "1m (vérifié)": {"periode": "1d", "intervalle": "1m"},
+    "5m (vérifié)": {"periode": "5d", "intervalle": "5m"},
+}
+
 st.sidebar.header("1. Actifs en live")
 liste_brute = st.sidebar.text_area(
     "Liste (séparés par virgule)",
@@ -561,20 +582,36 @@ if not tickers:
 actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
 
 horizon_choix = st.sidebar.selectbox(
-    "Bougies",
+    "Bougies graphique",
     options=["1h (moyen)", "15m (rapide)", "1d (swing)"],
     index=0,
 )
 cfg = config_horizon[horizon_choix]
 
-df_apercu = charger_donnees(actif_cible, cfg["periode"], cfg["intervalle"])
+chiffres_choix = st.sidebar.selectbox(
+    "Bougies chiffres (1m / 5m)",
+    options=["1m (vérifié)", "5m (vérifié)"],
+    index=0,
+)
+cfg_rapide = config_chiffres_rapides[chiffres_choix]
+
+df_rapide_apercu = charger_donnees(
+    actif_cible, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=20
+)
+if df_rapide_apercu is None or df_rapide_apercu.empty:
+  df_rapide_apercu = charger_donnees(
+      actif_cible, "5d", "5m", min_lignes=20
+  )
+
 prix_brut_repere = (
-    float(df_apercu["Close"].iloc[-1])
-    if df_apercu is not None and not df_apercu.empty
+    float(df_rapide_apercu["Close"].iloc[-1])
+    if df_rapide_apercu is not None and not df_rapide_apercu.empty
     else 0.0
 )
 ecart_actuel = float(st.session_state.ecarts_reperes.get(actif_cible, 0.0))
-valeur_repere_init = round(prix_brut_repere + ecart_actuel, 4) if prix_brut_repere > 0 else 0.0
+valeur_repere_init = (
+    round(prix_brut_repere + ecart_actuel, 4) if prix_brut_repere > 0 else 0.0
+)
 
 prix_repere_saisi = st.sidebar.number_input(
     "Prix repère manuel (XTB — 0 = auto)",
@@ -591,11 +628,15 @@ if col_r1.button("Caler repère"):
     st.session_state.ecarts_reperes[actif_cible] = float(
         prix_repere_saisi - prix_brut_repere
     )
-    st.session_state.plans_actifs.pop(f"{actif_cible}|{cfg['intervalle']}", None)
+    st.session_state.plans_actifs.pop(
+        f"{actif_cible}|{cfg_rapide['intervalle']}", None
+    )
     st.rerun()
 if col_r2.button("Reset repère"):
   st.session_state.ecarts_reperes.pop(actif_cible, None)
-  st.session_state.plans_actifs.pop(f"{actif_cible}|{cfg['intervalle']}", None)
+  st.session_state.plans_actifs.pop(
+      f"{actif_cible}|{cfg_rapide['intervalle']}", None
+  )
   st.rerun()
 
 bloquer_si_ferme = st.sidebar.checkbox(
@@ -637,32 +678,71 @@ if col_z1.button("🔍 Zoom / Pause"):
   st.rerun()
 if col_z2.button("Actualiser"):
   st.cache_data.clear()
+  st.session_state.vues_zoom_fig.pop(f"{actif_cible}_{horizon_choix}", None)
   st.rerun()
 
 
 def calculer_actif_auto(symbole: str) -> dict | None:
-  df_base = charger_donnees(symbole, cfg["periode"], cfg["intervalle"])
-  if df_base is None or df_base.empty or len(df_base) < 30:
+  df_graph = charger_donnees(
+      symbole, cfg["periode"], cfg["intervalle"], min_lignes=30
+  )
+  if df_graph is None or df_graph.empty:
     return None
 
+  df_calc = charger_donnees(
+      symbole,
+      cfg_rapide["periode"],
+      cfg_rapide["intervalle"],
+      min_lignes=20,
+  )
+  source_chiffres_txt = cfg_rapide["intervalle"]
+  if df_calc is None or df_calc.empty:
+    df_calc = charger_donnees(symbole, "5d", "5m", min_lignes=20)
+    source_chiffres_txt = "5m"
+  if df_calc is None or df_calc.empty:
+    df_calc = df_graph
+    source_chiffres_txt = cfg["intervalle"]
+
   offset_repere = float(st.session_state.ecarts_reperes.get(symbole, 0.0))
-  df_out = df_base.copy()
+
+  df_graph_out = df_graph.copy()
+  df_calc_out = df_calc.copy()
   if offset_repere != 0.0:
     for col in ("Open", "High", "Low", "Close"):
-      if col in df_out.columns:
-        df_out[col] = df_out[col] + offset_repere
+      if col in df_graph_out.columns:
+        df_graph_out[col] = df_graph_out[col] + offset_repere
+      if col in df_calc_out.columns:
+        df_calc_out[col] = df_calc_out[col] + offset_repere
 
-  close_s = df_out["Close"]
-  high_s = df_out["High"]
-  low_s = df_out["Low"]
-
-  df_out["EMA_21"] = EMAIndicator(close=close_s, window=21).ema_indicator()
-  df_out["EMA_50"] = EMAIndicator(
-      close=close_s, window=min(50, len(df_out))
+  close_g = df_graph_out["Close"]
+  df_graph_out["EMA_21"] = EMAIndicator(
+      close=close_g, window=min(21, len(df_graph_out))
   ).ema_indicator()
-  df_out["RSI_14"] = RSIIndicator(close=close_s, window=14).rsi()
+  df_graph_out["EMA_50"] = EMAIndicator(
+      close=close_g, window=min(50, len(df_graph_out))
+  ).ema_indicator()
+  df_graph_out["RSI_14"] = RSIIndicator(
+      close=close_g, window=min(14, len(df_graph_out))
+  ).rsi()
+
+  close_s = df_calc_out["Close"]
+  high_s = df_calc_out["High"]
+  low_s = df_calc_out["Low"]
+
+  df_calc_out["EMA_21"] = EMAIndicator(
+      close=close_s, window=min(21, len(df_calc_out))
+  ).ema_indicator()
+  df_calc_out["EMA_50"] = EMAIndicator(
+      close=close_s, window=min(50, len(df_calc_out))
+  ).ema_indicator()
+  df_calc_out["RSI_14"] = RSIIndicator(
+      close=close_s, window=min(14, len(df_calc_out))
+  ).rsi()
   atr_s = AverageTrueRange(
-      high=high_s, low=low_s, close=close_s, window=14
+      high=high_s,
+      low=low_s,
+      close=close_s,
+      window=min(14, len(df_calc_out)),
   ).average_true_range()
 
   prix_v = float(close_s.iloc[-1])
@@ -672,17 +752,17 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       else prix_v * 0.008
   )
 
-  cle_plan = f"{symbole}|{cfg['intervalle']}"
+  cle_plan = f"{symbole}|{source_chiffres_txt}"
   plan_existant = st.session_state.plans_actifs.get(cle_plan)
   sens_prec = (
       bool(plan_existant["est_hausse"]) if plan_existant is not None else None
   )
 
   liq = calculer_liquidite_et_structure(
-      df_out, prix_v, atr_v, sens_precedent=sens_prec
+      df_calc_out, prix_v, atr_v, sens_precedent=sens_prec
   )
   hausse_b, bougies_validees, trois_validees = evaluer_3_bougies_persistant(
-      df_out,
+      df_calc_out,
       liq["sens_brut"],
       liq["retournement_rapide"],
       liq["ema_21"],
@@ -889,10 +969,12 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   gain_v = risque_v * (abs(lim_v - entree_v) / max(risque_u, 1e-9))
 
   return {
-      "df": df_out,
+      "df": df_graph_out,
+      "df_calc": df_calc_out,
+      "source_chiffres_txt": source_chiffres_txt,
       "prix": prix_v,
       "offset_repere": offset_repere,
-      "heure_bougie": pd.Timestamp(df_out.index[-1]).strftime("%d/%m %H:%M"),
+      "heure_bougie": pd.Timestamp(df_calc_out.index[-1]).strftime("%d/%m %H:%M"),
       "entree": entree_v,
       "tp1": tp1_v,
       "tp2": tp2_v,
@@ -965,7 +1047,8 @@ repere_badge = (
 st.markdown(
     f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
     f"<span style='font-size:0.85rem;color:#94a3b8;'>"
-    f"(Bougie: {cible_courante['heure_bougie']}{repere_badge})</span> "
+    f"(Chiffres: {cible_courante['source_chiffres_txt']} @"
+    f" {cible_courante['heure_bougie']}{repere_badge})</span> "
     f"| 🕒 {heure_exacte} "
     f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
     unsafe_allow_html=True,
@@ -1136,10 +1219,11 @@ fig = make_subplots(
     row_heights=[0.74, 0.26],
     subplot_titles=(
         (
-            f"Bougies {actif_cible} ({cfg['intervalle']}) | Prix :"
+            f"Bougies {actif_cible} ({cfg['intervalle']}) | Chiffres"
+            f" ({cible_courante['source_chiffres_txt']}) :"
             f" {formater_prix(prix_act)}"
         ),
-        f"RSI (14) — {zone_rsi_texte}",
+        f"RSI (14 — {cible_courante['source_chiffres_txt']}) — {zone_rsi_texte}",
     ),
 )
 
@@ -1323,6 +1407,18 @@ fig.add_hline(
     col=1,
 )
 
+cle_vue = f"{actif_cible}_{horizon_choix}"
+if cle_vue not in st.session_state.vues_zoom_fig and len(df_cible) > 5:
+  nb_bougies_zoom = min(30, len(df_cible))
+  x_min_zoom = df_cible.index[-nb_bougies_zoom]
+  x_max_zoom = df_cible.index[-1] + pas_temps * 8
+  st.session_state.vues_zoom_fig[cle_vue] = [x_min_zoom, x_max_zoom]
+
+vue_x = st.session_state.vues_zoom_fig.get(cle_vue)
+if vue_x is not None:
+  fig.update_xaxes(range=vue_x, row=1, col=1)
+  fig.update_xaxes(range=vue_x, row=2, col=1)
+
 fig.update_xaxes(
     tickformat="%d/%m %H:%M",
     showgrid=True,
@@ -1363,12 +1459,19 @@ fig.update_layout(
     height=600,
     xaxis_rangeslider_visible=False,
     hovermode="x unified",
-    uirevision=f"{actif_cible}_{horizon_choix}",
+    uirevision=f"lock_zoom_{cle_vue}",
     legend=dict(
         orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0
     ),
 )
-st.plotly_chart(fig, use_container_width=True)
+
+evenement_chart = st.plotly_chart(
+    fig, use_container_width=True, on_select="ignore", key=f"chart_{cle_vue}"
+)
+try:
+  relayout = getattr(evenement_chart, "selection", None)
+except Exception:
+  relayout = None
 
 if auto_actif_reel:
   pytime.sleep(float(vitesse_sec))
