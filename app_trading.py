@@ -253,7 +253,25 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-@st.cache_data(ttl=0.2)
+def recuperer_prix_rapide(symbole: str) -> float | None:
+  try:
+    tkr = yf.Ticker(symbole)
+    fast = getattr(tkr, "fast_info", None)
+    if fast is not None:
+      for attr in ("last_price", "regularMarketPrice", "previousClose"):
+        val = (
+            fast.get(attr)
+            if isinstance(fast, dict)
+            else getattr(fast, attr, None)
+        )
+        if val is not None and pd.notna(val) and float(val) > 0:
+          return float(val)
+  except Exception:
+    pass
+  return None
+
+
+@st.cache_data(ttl=0.5)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
 ) -> pd.DataFrame:
@@ -589,7 +607,7 @@ risque_pct = st.sidebar.slider(
 st.sidebar.header("3. Flux direct & Zoom")
 vitesse_sec = st.sidebar.selectbox(
     "Mise à jour automatique",
-    options=[0.5, 2.0, 5.0, 10.0, 0.0],
+    options=[2.0, 5.0, 10.0, 0.0],
     format_func=lambda x: (
         "Pause manuelle (zoom libre)"
         if x == 0.0
@@ -626,7 +644,13 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       high=high_s, low=low_s, close=close_s, window=14
   ).average_true_range()
 
-  prix_v = float(close_s.iloc[-1])
+  prix_bougie = float(close_s.iloc[-1])
+  prix_fast = recuperer_prix_rapide(symbole)
+  prix_v = (
+      prix_fast if (prix_fast is not None and prix_fast > 0) else prix_bougie
+  )
+  ecart_fast = (prix_fast - prix_bougie) if prix_fast is not None else 0.0
+
   atr_v = (
       float(atr_s.iloc[-1])
       if pd.notna(atr_s.iloc[-1]) and atr_s.iloc[-1] > 0
@@ -852,6 +876,9 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   return {
       "df": df_out,
       "prix": prix_v,
+      "prix_bougie": prix_bougie,
+      "prix_fast": prix_fast,
+      "ecart_fast": ecart_fast,
       "entree": entree_v,
       "tp1": tp1_v,
       "tp2": tp2_v,
@@ -891,6 +918,9 @@ liq_info = cible_courante["liq"]
 est_hausse = bool(cible_courante["est_hausse"])
 direction_aff = cible_courante["direction"]
 prix_act = cible_courante["prix"]
+prix_bougie_act = cible_courante["prix_bougie"]
+prix_fast_act = cible_courante["prix_fast"]
+ecart_fast_act = cible_courante["ecart_fast"]
 entree_auto = cible_courante["entree"]
 tp1_auto = cible_courante["tp1"]
 tp2_auto = cible_courante["tp2"]
@@ -916,8 +946,22 @@ elif rsi_valeur <= 30:
 else:
   zone_rsi_texte = f"Neutre ({rsi_valeur:.1f})"
 
+fast_txt = (
+    formater_prix(prix_fast_act)
+    if (prix_fast_act is not None and prix_fast_act > 0)
+    else "—"
+)
+ecart_txt = (
+    f"{ecart_fast_act:+.4f}"
+    if (prix_fast_act is not None and abs(ecart_fast_act) < 100)
+    else f"{ecart_fast_act:+.2f}"
+)
+
 st.markdown(
     f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
+    f"<span style='font-size:0.88rem;color:#94a3b8;'>"
+    f"(Bougie: {formater_prix(prix_bougie_act)} | Fast: {fast_txt} | Écart: {ecart_txt})"
+    f"</span> "
     f"| 🕒 {heure_exacte} "
     f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
     unsafe_allow_html=True,
@@ -1059,7 +1103,7 @@ m1, m2, m3, m4 = st.columns(4)
 m1.metric(
     "Prix direct",
     formater_prix(prix_act),
-    delta=f"Entrée : {formater_prix(entree_auto)}",
+    delta=f"Bougie : {formater_prix(prix_bougie_act)}",
     delta_color="off",
 )
 m2.metric(
