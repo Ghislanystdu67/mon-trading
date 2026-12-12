@@ -170,8 +170,6 @@ if "zoom_pause_active" not in st.session_state:
   st.session_state.zoom_pause_active = False
 if "ecarts_reperes" not in st.session_state:
   st.session_state.ecarts_reperes = {}
-if "vues_zoom_fig" not in st.session_state:
-  st.session_state.vues_zoom_fig = {}
 
 
 def maintenant_paris() -> datetime:
@@ -599,9 +597,7 @@ df_rapide_apercu = charger_donnees(
     actif_cible, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=20
 )
 if df_rapide_apercu is None or df_rapide_apercu.empty:
-  df_rapide_apercu = charger_donnees(
-      actif_cible, "5d", "5m", min_lignes=20
-  )
+  df_rapide_apercu = charger_donnees(actif_cible, "5d", "5m", min_lignes=20)
 
 prix_brut_repere = (
     float(df_rapide_apercu["Close"].iloc[-1])
@@ -678,7 +674,6 @@ if col_z1.button("🔍 Zoom / Pause"):
   st.rerun()
 if col_z2.button("Actualiser"):
   st.cache_data.clear()
-  st.session_state.vues_zoom_fig.pop(f"{actif_cible}_{horizon_choix}", None)
   st.rerun()
 
 
@@ -1408,16 +1403,6 @@ fig.add_hline(
 )
 
 cle_vue = f"{actif_cible}_{horizon_choix}"
-if cle_vue not in st.session_state.vues_zoom_fig and len(df_cible) > 5:
-  nb_bougies_zoom = min(30, len(df_cible))
-  x_min_zoom = df_cible.index[-nb_bougies_zoom]
-  x_max_zoom = df_cible.index[-1] + pas_temps * 8
-  st.session_state.vues_zoom_fig[cle_vue] = [x_min_zoom, x_max_zoom]
-
-vue_x = st.session_state.vues_zoom_fig.get(cle_vue)
-if vue_x is not None:
-  fig.update_xaxes(range=vue_x, row=1, col=1)
-  fig.update_xaxes(range=vue_x, row=2, col=1)
 
 fig.update_xaxes(
     tickformat="%d/%m %H:%M",
@@ -1459,19 +1444,13 @@ fig.update_layout(
     height=600,
     xaxis_rangeslider_visible=False,
     hovermode="x unified",
-    uirevision=f"lock_zoom_{cle_vue}",
+    uirevision=f"lock_{cle_vue}",
     legend=dict(
         orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0
     ),
 )
 
-evenement_chart = st.plotly_chart(
-    fig, use_container_width=True, on_select="ignore", key=f"chart_{cle_vue}"
-)
-try:
-  relayout = getattr(evenement_chart, "selection", None)
-except Exception:
-  relayout = None
+st.plotly_chart(fig, use_container_width=True, key=f"chart_{cle_vue}")
 
 if auto_actif_reel:
   pytime.sleep(float(vitesse_sec))
