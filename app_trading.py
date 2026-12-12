@@ -78,33 +78,33 @@ st.markdown(
         font-size: 0.9rem;
       }
       .box-inv-ok {
-        background: rgba(16, 185, 129, 0.12);
+        background: rgba(16, 185, 129, 0.14);
         border: 1px solid #10b981;
         border-radius: 12px;
-        padding: 10px 14px;
+        padding: 11px 15px;
         margin: 8px 0 12px 0;
-        color: #6ee7b7;
-        font-size: 0.9rem;
+        color: #a7f3d0;
+        font-size: 0.94rem;
       }
       .box-inv-warn {
-        background: rgba(245, 158, 11, 0.16);
-        border: 1px solid #f59e0b;
+        background: rgba(245, 158, 11, 0.20);
+        border: 2px solid #f59e0b;
         border-radius: 12px;
-        padding: 10px 14px;
+        padding: 12px 15px;
         margin: 8px 0 12px 0;
-        color: #fcd34d;
-        font-weight: 700;
-        font-size: 0.92rem;
+        color: #fef08a;
+        font-weight: 800;
+        font-size: 0.98rem;
       }
       .box-inv-hit {
-        background: rgba(239, 68, 68, 0.22);
+        background: rgba(239, 68, 68, 0.25);
         border: 2px solid #ef4444;
         border-radius: 12px;
-        padding: 12px 14px;
+        padding: 12px 15px;
         margin: 8px 0 12px 0;
         color: #fecaca;
         font-weight: 800;
-        font-size: 0.96rem;
+        font-size: 0.98rem;
       }
       .box-tp3-done {
         background: rgba(59, 130, 246, 0.16);
@@ -135,6 +135,28 @@ st.markdown(
         border-radius: 999px;
         font-weight: 700;
         font-size: 0.85rem;
+      }
+      .tag-wait {
+        display: inline-block;
+        background: rgba(245, 158, 11, 0.18);
+        color: #fbbf24;
+        border: 1px solid #f59e0b;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.82rem;
+        margin-left: 6px;
+      }
+      .tag-ok {
+        display: inline-block;
+        background: rgba(16, 185, 129, 0.18);
+        color: #34d399;
+        border: 1px solid #10b981;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.82rem;
+        margin-left: 6px;
       }
       .chips {
         display: flex;
@@ -197,10 +219,22 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
   heure_t = dt_paris.time()
 
   if cat == "crypto":
+    if time(0, 0) <= heure_t < time(4, 0):
+      return {
+          "ouvert": True,
+          "label": "PRÉ-OUVERTURE CRYPTO (00:00 - 04:00)",
+          "detail": (
+              "Pré-ouverture 00:00 - 04:00 puis négociation standard 04:00 -"
+              " 00:00 (attention aux coupures/transitions vers 00:00)."
+          ),
+      }
     return {
         "ouvert": True,
-        "label": "OUVERT H24 — 7j/7 (Flux crypto continu)",
-        "detail": "Marché crypto actif en permanence dès qu'il y a internet.",
+        "label": "NÉGOCIATION STANDARD CRYPTO (04:00 - 00:00)",
+        "detail": (
+            "Séance standard 04:00 - 00:00 (pré-ouverture 00:00 - 04:00 ;"
+            " vérification/coupure possible autour de 00:00)."
+        ),
     }
 
   if cat in {"or", "petrole"}:
@@ -302,6 +336,52 @@ def charger_donnees(
     st.session_state.dernier_df_valide[cle_cache] = df_fresh
     return df_fresh
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
+
+
+def detecter_gaps_bougies(
+    df: pd.DataFrame, prix_act: float, atr_v: float, max_gaps: int = 3
+) -> list[dict]:
+  if df is None or len(df) < 4:
+    return []
+
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  seuil_gap = max(atr_v * 0.45, prix_act * 0.0018)
+  gaps = []
+
+  debut_scan = max(1, len(df) - 80)
+  for i in range(debut_scan, len(df)):
+    if lows[i] > highs[i - 1] + seuil_gap:
+      bas_g = float(highs[i - 1])
+      haut_g = float(lows[i])
+      non_comble = (
+          float(np.min(lows[i:])) > bas_g + (haut_g - bas_g) * 0.25
+      )
+      if non_comble:
+        gaps.append({
+            "type": "GAP HAUSSIER",
+            "bas": bas_g,
+            "haut": haut_g,
+            "milieu": 0.5 * (bas_g + haut_g),
+            "distance": abs(prix_act - 0.5 * (bas_g + haut_g)),
+        })
+    elif highs[i] < lows[i - 1] - seuil_gap:
+      bas_g = float(highs[i])
+      haut_g = float(lows[i - 1])
+      non_comble = (
+          float(np.max(highs[i:])) < haut_g - (haut_g - bas_g) * 0.25
+      )
+      if non_comble:
+        gaps.append({
+            "type": "GAP BAISSIER",
+            "bas": bas_g,
+            "haut": haut_g,
+            "milieu": 0.5 * (bas_g + haut_g),
+            "distance": abs(prix_act - 0.5 * (bas_g + haut_g)),
+        })
+
+  gaps_tries = sorted(gaps, key=lambda g: g["distance"])
+  return gaps_tries[:max_gaps]
 
 
 def evaluer_3_bougies_persistant(
@@ -439,6 +519,8 @@ def calculer_liquidite_et_structure(
     last_s = ssl_3[-1] if ssl_3 else prix_act
     ssl_3.append(max(0.0001, last_s - pas_base * (0.75 + 0.45 * len(ssl_3))))
 
+  gaps = detecter_gaps_bougies(df, prix_act, atr_v, max_gaps=3)
+
   derniers_closes = closes[-4:] if n >= 4 else closes
   derniers_opens = opens[-4:] if n >= 4 else opens
   bougies_vertes_4 = int(np.sum(derniers_closes >= derniers_opens))
@@ -542,6 +624,7 @@ def calculer_liquidite_et_structure(
   return {
       "bsl": bsl_3,
       "ssl": ssl_3,
+      "gaps": gaps,
       "sens_brut": sens_brut,
       "retournement_rapide": retournement_rapide,
       "score_hausse": score_hausse,
@@ -635,6 +718,15 @@ if col_r2.button("Reset repère"):
   )
   st.rerun()
 
+spread_points = st.sidebar.number_input(
+    "Spread estimé (unités / points)",
+    min_value=0.0,
+    value=141.5 if categorie_actif(actif_cible) == "crypto" else 0.5,
+    step=1.0 if categorie_actif(actif_cible) == "crypto" else 0.1,
+    format="%.2f",
+    key=f"spread_{actif_cible}",
+)
+
 bloquer_si_ferme = st.sidebar.checkbox(
     "Alerter automatiquement quand le marché est fermé", value=True
 )
@@ -677,7 +769,7 @@ if col_z2.button("Actualiser"):
   st.rerun()
 
 
-def calculer_actif_auto(symbole: str) -> dict | None:
+def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
   df_graph = charger_donnees(
       symbole, cfg["periode"], cfg["intervalle"], min_lignes=30
   )
@@ -852,16 +944,18 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       tp3_v = plan_existant["tp3"]
       note_paliers = "Plan maintenu jusqu'à TP1"
   else:
-    entree_v = prix_v
+    entree_v = prix_v + spread_val if hausse_b else prix_v
     if hausse_b:
-      tp1_v = max(entree_v + pas_secours, bsl[0])
+      tp1_v = max(entree_v + pas_secours + spread_val * 0.5, bsl[0])
       tp2_v = max(tp1_v + pas_secours * 0.7, bsl[1])
       tp3_v = max(tp2_v + pas_secours * 0.7, bsl[2])
       lim_v = tp1_v
       stop_v = max(0.0001, entree_v - dist_s)
       direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
     else:
-      tp1_v = max(0.0001, min(entree_v - pas_secours, ssl[0]))
+      tp1_v = max(
+          0.0001, min(entree_v - pas_secours - spread_val * 0.5, ssl[0])
+      )
       tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.7, ssl[1]))
       tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.7, ssl[2]))
       lim_v = tp1_v
@@ -880,6 +974,25 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       "direction": direction_txt,
   }
 
+  signal_confirme = bool(
+      trois_validees
+      or liq["retournement_rapide"]
+      or (
+          (hausse_b and liq["score_hausse"] >= 5)
+          or ((not hausse_b) and liq["score_baisse"] >= 5)
+      )
+  )
+  statut_confirmation = (
+      "SIGNAL CONFIRMÉ" if signal_confirme else "À SURVEILLER (CONFIRMATION)"
+  )
+
+  gap_info_txt = ""
+  if liq["gaps"]:
+    g0 = liq["gaps"][0]
+    gap_info_txt = (
+        f" | Gap surveillé : {formater_prix(g0['bas'])} - {formater_prix(g0['haut'])}"
+    )
+
   marge_alerte = max(atr_v * 0.30, prix_v * 0.0015)
   if hausse_b:
     invalidation_touchee = prix_v <= stop_v
@@ -891,24 +1004,25 @@ def calculer_actif_auto(symbole: str) -> dict | None:
         max(55, 52 + liq["score_hausse"] * 4 + (8 if trois_validees else 0)),
     )
     scenario_favori = (
-        f"HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)} → TP2"
-        f" {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} (indice"
-        f" favorable : {proba_fav}%)"
+        f"[{statut_confirmation}] HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)}"
+        f" → TP2 {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} (indice"
+        f" favorable : {proba_fav}%){gap_info_txt}"
     )
     scenarios = [
         (
-            "Scénario 1 (Favorisé BUY) : poussée vers TP1"
+            "Scénario 1 (BUY) : sweep/réintégration SSL ou poussée vers TP1"
             f" ({formater_prix(tp1_v)}), puis {note_paliers.lower()} vers TP2"
             f" ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)})."
         ),
         (
-            "Scénario 2 (Continuation BSL) : cassure nette au-dessus de BSL1"
-            f" ({formater_prix(bsl[0])}) pour accélérer la hausse."
+            "Scénario 2 (Gap & BSL) : surveillance d'un comblement de trou"
+            " (gap) ou cassure nette au-dessus de BSL1"
+            f" ({formater_prix(bsl[0])})."
         ),
         (
-            "Scénario 3 (Alternatif / Invalidation) : passage sous"
+            "Scénario 3 (Invalidation BUY) : passage sous"
             f" {formater_prix(stop_v)} → scénario BUY annulé, passer en"
-            " observation/SELL."
+            " SELL / observation."
         ),
     ]
   else:
@@ -921,47 +1035,49 @@ def calculer_actif_auto(symbole: str) -> dict | None:
         max(55, 52 + liq["score_baisse"] * 4 + (8 if trois_validees else 0)),
     )
     scenario_favori = (
-        f"BAISSE (SELL) vers TP1 {formater_prix(tp1_v)} → TP2"
-        f" {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} (indice"
-        f" favorable : {proba_fav}%)"
+        f"[{statut_confirmation}] BAISSE (SELL) vers TP1 {formater_prix(tp1_v)}"
+        f" → TP2 {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} (indice"
+        f" favorable : {proba_fav}%){gap_info_txt}"
     )
     scenarios = [
         (
-            "Scénario 1 (Favorisé SELL) : poussée vers TP1"
+            "Scénario 1 (SELL) : sweep BSL / rejet de zone vers TP1"
             f" ({formater_prix(tp1_v)}), puis {note_paliers.lower()} vers TP2"
             f" ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)})."
         ),
         (
-            "Scénario 2 (Continuation SSL) : cassure nette sous SSL1"
-            f" ({formater_prix(ssl[0])}) pour accélérer la baisse."
+            "Scénario 2 (Gap & SSL) : surveillance d'un comblement de trou"
+            " (gap) ou cassure nette sous SSL1"
+            f" ({formater_prix(ssl[0])})."
         ),
         (
-            "Scénario 3 (Alternatif / Invalidation) : reprise au-dessus de"
+            "Scénario 3 (Invalidation SELL) : reprise au-dessus de"
             f" {formater_prix(stop_v)} → scénario SELL annulé, passer en"
-            " observation/BUY."
+            " BUY / observation."
         ),
     ]
 
   if invalidation_touchee:
     invalidation_txt = (
-        "NE PLUS MISER — INVALIDATION / STOP TOUCHÉE"
-        f" ({formater_prix(stop_v)})"
+        "SCÉNARIO ANNULÉ — Stop / Invalidation franchi(e) à"
+        f" {formater_prix(stop_v)} : ne plus suivre ce sens."
     )
   elif invalidation_proche:
     invalidation_txt = (
-        "ATTENTION : TRÈS PROCHE DE L'INVALIDATION"
-        f" ({formater_prix(stop_v)}) — PRUDENCE"
+        "PRUDENCE — NE PAS ACHETER / NE PAS ENTRER TOUT DE SUITE : le prix"
+        f" approche de l'invalidation ({formater_prix(stop_v)})."
     )
   else:
     invalidation_txt = (
-        f"Invalidation à {formater_prix(stop_v)} (NON TOUCHÉE — plan de départ"
-        " maintenu jusqu'à TP3)"
+        f"SCÉNARIO VALIDE — Stop / Invalidation à {formater_prix(stop_v)} pas"
+        " encore touché(e) (plan maintenu jusqu'à TP3)."
     )
 
   risque_v = reservoir * (risque_pct / 100.0)
-  risque_u = abs(entree_v - stop_v)
-  qte_v = risque_v / risque_u if risque_u > 0 else 0.0
-  gain_v = risque_v * (abs(lim_v - entree_v) / max(risque_u, 1e-9))
+  risque_u = max(abs(entree_v - stop_v), 1e-9)
+  qte_v = risque_v / risque_u
+  gain_net_u = max(0.0, abs(lim_v - entree_v) - spread_val)
+  gain_v = risque_v * (gain_net_u / risque_u)
 
   return {
       "df": df_graph_out,
@@ -969,6 +1085,7 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       "source_chiffres_txt": source_chiffres_txt,
       "prix": prix_v,
       "offset_repere": offset_repere,
+      "spread_val": spread_val,
       "heure_bougie": pd.Timestamp(df_calc_out.index[-1]).strftime("%d/%m %H:%M"),
       "entree": entree_v,
       "tp1": tp1_v,
@@ -981,6 +1098,8 @@ def calculer_actif_auto(symbole: str) -> dict | None:
       "gain_eur": gain_v,
       "est_hausse": hausse_b,
       "direction": direction_txt,
+      "signal_confirme": signal_confirme,
+      "statut_confirmation": statut_confirmation,
       "invalidation": invalidation_txt,
       "invalidation_touchee": invalidation_touchee,
       "invalidation_proche": invalidation_proche,
@@ -995,463 +1114,508 @@ def calculer_actif_auto(symbole: str) -> dict | None:
   }
 
 
-cible_courante = calculer_actif_auto(actif_cible)
-if cible_courante is None:
-  st.error(f"Impossible de charger les bougies pour {actif_cible}.")
-  st.stop()
+def afficher_tableau_de_bord() -> None:
+  cible_courante = calculer_actif_auto(actif_cible, float(spread_points))
+  if cible_courante is None:
+    st.error(f"Impossible de charger les bougies pour {actif_cible}.")
+    st.stop()
 
-dt_actuel = maintenant_paris()
-marche_info = statut_marche_actif(actif_cible, dt_actuel)
-est_ouvert = bool(marche_info["ouvert"])
+  dt_actuel = maintenant_paris()
+  marche_info = statut_marche_actif(actif_cible, dt_actuel)
+  est_ouvert = bool(marche_info["ouvert"])
 
-df_cible = cible_courante["df"]
-liq_info = cible_courante["liq"]
-est_hausse = bool(cible_courante["est_hausse"])
-direction_aff = cible_courante["direction"]
-prix_act = cible_courante["prix"]
-entree_auto = cible_courante["entree"]
-tp1_auto = cible_courante["tp1"]
-tp2_auto = cible_courante["tp2"]
-tp3_auto = cible_courante["tp3"]
-lim_auto = cible_courante["limite"]
-stop_auto = cible_courante["stop"]
-rsi_valeur = (
-    float(liq_info["rsi_act"]) if pd.notna(liq_info["rsi_act"]) else 50.0
-)
-heure_exacte = heure_paris_maintenant()
-offset_act = cible_courante["offset_repere"]
+  df_cible = cible_courante["df"]
+  liq_info = cible_courante["liq"]
+  est_hausse = bool(cible_courante["est_hausse"])
+  direction_aff = cible_courante["direction"]
+  prix_act = cible_courante["prix"]
+  entree_auto = cible_courante["entree"]
+  tp1_auto = cible_courante["tp1"]
+  tp2_auto = cible_courante["tp2"]
+  tp3_auto = cible_courante["tp3"]
+  lim_auto = cible_courante["limite"]
+  stop_auto = cible_courante["stop"]
+  rsi_valeur = (
+      float(liq_info["rsi_act"]) if pd.notna(liq_info["rsi_act"]) else 50.0
+  )
+  heure_exacte = heure_paris_maintenant()
+  offset_act = cible_courante["offset_repere"]
+
+  etat_flux_txt = (
+      "ZOOM / PAUSE ACTIF"
+      if st.session_state.zoom_pause_active
+      else (
+          f"DIRECT {vitesse_sec:g}s"
+          if vitesse_sec > 0
+          else "PAUSE MANUELLE"
+      )
+  )
+
+  if rsi_valeur >= 70:
+    zone_rsi_texte = f"Surachat ({rsi_valeur:.1f})"
+  elif rsi_valeur <= 30:
+    zone_rsi_texte = f"Survente ({rsi_valeur:.1f})"
+  else:
+    zone_rsi_texte = f"Neutre ({rsi_valeur:.1f})"
+
+  repere_badge = (
+      f" | 📍 Repère actif ({offset_act:+.4f})" if offset_act != 0.0 else ""
+  )
+  spread_badge = (
+      f" | Spread: {spread_points:.2f}" if spread_points > 0 else ""
+  )
+
+  st.markdown(
+      f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
+      f"<span style='font-size:0.85rem;color:#94a3b8;'>"
+      f"(Chiffres: {cible_courante['source_chiffres_txt']} @"
+      f" {cible_courante['heure_bougie']}{repere_badge}{spread_badge})</span> "
+      f"| 🕒 {heure_exacte} "
+      f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
+      unsafe_allow_html=True,
+  )
+
+  if not est_ouvert and bloquer_si_ferme:
+    st.markdown(
+        f"""
+        <div class="box-closed">
+          ⛔ {marche_info['label']}<br/>
+          <span style="font-weight:400;">{marche_info['detail']}</span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+  else:
+    st.markdown(
+        f"""
+        <div class="box-open">
+          🟢 <b>{marche_info['label']}</b> — {marche_info['detail']}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+  if cible_courante["invalidation_touchee"]:
+    st.markdown(
+        f"""
+        <div class="box-inv-hit">
+          🛑 {cible_courante['invalidation']}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+  elif cible_courante["invalidation_proche"]:
+    st.markdown(
+        f"""
+        <div class="box-inv-warn">
+          ⚠️ {cible_courante['invalidation']}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+  else:
+    st.markdown(
+        f"""
+        <div class="box-inv-ok">
+          🟢 {cible_courante['invalidation']}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+  if cible_courante["tp3_franchi"]:
+    st.markdown(
+        f"""
+        <div class="box-tp3-done">
+          🏆 TP3 ({formater_prix(tp3_auto)}) FRANCHI — Cycle complet atteint, tu peux préparer un nouveau plan.
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+  elif cible_courante["tp1_atteint"]:
+    st.markdown(
+        f"""
+        <div class="box-tp3-done">
+          🎯 <b>{cible_courante['note_paliers']}</b> — TP2 : {formater_prix(tp2_auto)} | TP3 : {formater_prix(tp3_auto)}
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+
+  st.markdown(
+      f"""
+      <div class="box-favori">
+        ⭐ <b>Scénario favorisé (le plus probable) :</b> {cible_courante['scenario_favori']}
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
+  tag_html = (
+      f'<span class="tag-up">▲ {direction_aff}</span>'
+      if est_hausse
+      else f'<span class="tag-down">▼ {direction_aff}</span>'
+  )
+  conf_badge = (
+      '<span class="tag-ok">✓ SIGNAL CONFIRMÉ</span>'
+      if cible_courante["signal_confirme"]
+      else '<span class="tag-wait">⏳ À SURVEILLER</span>'
+  )
+  etat_3b_txt = (
+      '<span class="badge-vert">3/3 bougies validées ✓ (actif)</span>'
+      if cible_courante["trois_validees"]
+      else (
+          f"<span style='color:#94a3b8;'>Bougies validées :"
+          f" {cible_courante['bougies_validees']}/3</span>"
+      )
+  )
+
+  st.markdown(
+      f"""
+      <div class="box-signal">
+        {tag_html} {conf_badge}
+        <b>{liq_info['structure_txt']}</b> — {etat_3b_txt}
+        <div class="chips">
+          <div class="chip">🎯 <b>Entrée (avec spread) :</b> {formater_prix(entree_auto)}</div>
+          <div class="chip">✅ <b>Limite auto (= TP1) :</b> {formater_prix(lim_auto)}</div>
+          <div class="chip">🛑 <b>Invalidation / Stop :</b> {formater_prix(stop_auto)}</div>
+          <div class="chip">🎯 <b>TP1 (1re clôture) :</b> {formater_prix(tp1_auto)}</div>
+          <div class="chip">🔁 <b>TP2 (relance si TP1 ok) :</b> {formater_prix(tp2_auto)}</div>
+          <div class="chip">⚡ <b>TP3 (fin de cycle) :</b> {formater_prix(tp3_auto)}</div>
+          <div class="chip">📈 <b>RSI (14) :</b> {zone_rsi_texte}</div>
+        </div>
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
+  bsl_html = " | ".join(
+      formater_statut_bsl(x, prix_act, liq_info["haut_recent"])
+      for x in liq_info["bsl"]
+  )
+  ssl_html = " | ".join(
+      formater_statut_ssl(x, prix_act, liq_info["bas_recent"])
+      for x in liq_info["ssl"]
+  )
+  if liq_info["gaps"]:
+    gaps_html = " | ".join(
+        f"<span style='color:#fbbf24;'>{g['type']} : {formater_prix(g['bas'])} - {formater_prix(g['haut'])}</span>"
+        for g in liq_info["gaps"]
+    )
+  else:
+    gaps_html = (
+        "<span style='color:#94a3b8;'>Aucun trou (gap) ouvert notable</span>"
+    )
+
+  scenarios_html = "<br/>".join(f"• {s}" for s in cible_courante["scenarios"])
+
+  st.markdown(
+      f"""
+      <div class="box-liq">
+        💧 <b>Liquidity Map & Trous (Gaps)</b><br/>
+        🔴 <b>BSL (au-dessus) :</b> {bsl_html}<br/>
+        🟢 <b>SSL (en dessous) :</b> {ssl_html}<br/>
+        🕳️ <b>Zones de trou (Gap) :</b> {gaps_html}<br/><br/>
+        🧭 <b>Scénarios & Conditions de confirmation</b><br/>
+        {scenarios_html}
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
+  m1, m2, m3, m4 = st.columns(4)
+  m1.metric(
+      "Prix direct",
+      formater_prix(prix_act),
+      delta=f"Entrée : {formater_prix(entree_auto)}",
+      delta_color="off",
+  )
+  m2.metric(
+      "Limite auto (TP1)",
+      formater_prix(lim_auto),
+      delta=f"+{cible_courante['gain_eur']:.2f} € net visés",
+  )
+  m3.metric(
+      "Stop / Invalidation",
+      formater_prix(stop_auto),
+      delta=f"-{cible_courante['risque_eur']:.2f} € max",
+      delta_color="inverse",
+  )
+  m4.metric(
+      "Taille auto",
+      f"{cible_courante['qte']:.4f}",
+      delta=f"Fonds : {reservoir:.2f} €",
+      delta_color="off",
+  )
+
+  fig = make_subplots(
+      rows=2,
+      cols=1,
+      shared_xaxes=True,
+      vertical_spacing=0.08,
+      row_heights=[0.74, 0.26],
+      subplot_titles=(
+          f"Bougies {actif_cible} ({cfg['intervalle']})",
+          f"RSI (14 — {cible_courante['source_chiffres_txt']})",
+      ),
+  )
+
+  fig.add_trace(
+      go.Candlestick(
+          x=df_cible.index,
+          open=df_cible["Open"],
+          high=df_cible["High"],
+          low=df_cible["Low"],
+          close=df_cible["Close"],
+          name="Bougies",
+          increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"),
+          decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444"),
+      ),
+      row=1,
+      col=1,
+  )
+
+  fig.add_trace(
+      go.Scatter(
+          x=df_cible.index,
+          y=df_cible["EMA_21"],
+          name="EMA 9",
+          line=dict(width=1.5, color="#38bdf8"),
+      ),
+      row=1,
+      col=1,
+  )
+  fig.add_trace(
+      go.Scatter(
+          x=df_cible.index,
+          y=df_cible["EMA_50"],
+          name="EMA 21",
+          line=dict(width=1.5, color="#f59e0b"),
+      ),
+      row=1,
+      col=1,
+  )
+
+  for g in liq_info["gaps"]:
+    fig.add_hrect(
+        y0=g["bas"],
+        y1=g["haut"],
+        fillcolor="rgba(251, 191, 36, 0.14)",
+        line=dict(color="rgba(251, 191, 36, 0.55)", width=1, dash="dot"),
+        row=1,
+        col=1,
+    )
+
+  for b_lv in liq_info["bsl"]:
+    fr_b = est_bsl_franchi(b_lv, prix_act, liq_info["haut_recent"])
+    col_b = (
+        "rgba(52, 211, 153, 0.45)" if fr_b else "rgba(248, 113, 113, 0.45)"
+    )
+    fig.add_hline(
+        y=b_lv,
+        line_dash="dot",
+        line_width=1.2,
+        line_color=col_b,
+        row=1,
+        col=1,
+    )
+
+  for s_lv in liq_info["ssl"]:
+    fr_s = est_ssl_franchi(s_lv, prix_act, liq_info["bas_recent"])
+    col_s = (
+        "rgba(248, 113, 113, 0.45)" if fr_s else "rgba(52, 211, 153, 0.45)"
+    )
+    fig.add_hline(
+        y=s_lv,
+        line_dash="dot",
+        line_width=1.2,
+        line_color=col_s,
+        row=1,
+        col=1,
+    )
+
+  pas_temps = (
+      df_cible.index[-1] - df_cible.index[-2]
+      if len(df_cible) >= 2
+      else pd.Timedelta(hours=1)
+  )
+  x_proj = [
+      df_cible.index[-1],
+      df_cible.index[-1] + pas_temps * 3,
+      df_cible.index[-1] + pas_temps * 6,
+      df_cible.index[-1] + pas_temps * 9,
+  ]
+  y_proj = [prix_act, float(tp1_auto), float(tp2_auto), float(tp3_auto)]
+  couleur_sens = "#34d399" if est_hausse else "#f87171"
+
+  fig.add_trace(
+      go.Scatter(
+          x=x_proj,
+          y=y_proj,
+          mode="lines+markers",
+          name="Trajectoire imaginée (TP1→TP3)",
+          line=dict(color=couleur_sens, width=2.4, dash="dash"),
+          marker=dict(size=7, color=couleur_sens),
+      ),
+      row=1,
+      col=1,
+  )
+
+  fig.add_hline(
+      y=entree_auto,
+      line_dash="solid",
+      line_width=1.5,
+      line_color="#60a5fa",
+      row=1,
+      col=1,
+  )
+  fig.add_hline(
+      y=lim_auto,
+      line_dash="dash",
+      line_width=1.8,
+      line_color="#34d399",
+      row=1,
+      col=1,
+  )
+  fig.add_hline(
+      y=stop_auto,
+      line_dash="dash",
+      line_width=1.8,
+      line_color="#f87171",
+      row=1,
+      col=1,
+  )
+  fig.add_hline(
+      y=tp2_auto,
+      line_dash="dot",
+      line_width=1.5,
+      line_color="#facc15",
+      row=1,
+      col=1,
+  )
+  fig.add_hline(
+      y=tp3_auto,
+      line_dash="dot",
+      line_width=1.5,
+      line_color="#fb923c",
+      row=1,
+      col=1,
+  )
+
+  fig.add_hrect(
+      y0=70,
+      y1=100,
+      fillcolor="rgba(248, 113, 113, 0.12)",
+      line_width=0,
+      row=2,
+      col=1,
+  )
+  fig.add_hrect(
+      y0=0,
+      y1=30,
+      fillcolor="rgba(52, 211, 153, 0.12)",
+      line_width=0,
+      row=2,
+      col=1,
+  )
+  fig.add_trace(
+      go.Scatter(
+          x=df_cible.index,
+          y=df_cible["RSI_14"],
+          name="RSI (14)",
+          line=dict(color="#c084fc", width=1.8),
+      ),
+      row=2,
+      col=1,
+  )
+  fig.add_hline(
+      y=70,
+      line_dash="dot",
+      line_color="#f87171",
+      row=2,
+      col=1,
+  )
+  fig.add_hline(
+      y=50,
+      line_dash="dash",
+      line_color="#94a3b8",
+      row=2,
+      col=1,
+  )
+  fig.add_hline(
+      y=30,
+      line_dash="dot",
+      line_color="#34d399",
+      row=2,
+      col=1,
+  )
+
+  cle_vue = f"{actif_cible}_{horizon_choix}"
+
+  fig.update_xaxes(
+      tickformat="%d/%m %H:%M",
+      showgrid=True,
+      gridcolor="rgba(148,163,184,0.14)",
+      title_text="Date & Heure (Europe/Paris)",
+      row=2,
+      col=1,
+  )
+  fig.update_xaxes(
+      tickformat="%d/%m %H:%M",
+      showgrid=True,
+      gridcolor="rgba(148,163,184,0.14)",
+      row=1,
+      col=1,
+  )
+  fig.update_yaxes(
+      showgrid=True,
+      gridcolor="rgba(148,163,184,0.14)",
+      side="right",
+      title_text="Prix",
+      row=1,
+      col=1,
+  )
+  fig.update_yaxes(
+      showgrid=True,
+      gridcolor="rgba(148,163,184,0.14)",
+      side="right",
+      range=[0, 100],
+      title_text="RSI",
+      row=2,
+      col=1,
+  )
+
+  fig.update_layout(
+      template="plotly_dark",
+      paper_bgcolor="#0b0f17",
+      plot_bgcolor="#111827",
+      height=600,
+      xaxis_rangeslider_visible=False,
+      hovermode="x unified",
+      uirevision=f"lock_{cle_vue}",
+      legend=dict(
+          orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0
+      ),
+  )
+
+  st.plotly_chart(
+      fig,
+      use_container_width=True,
+      key=f"chart_{cle_vue}",
+      config={"scrollZoom": True, "displayModeBar": True},
+  )
+
 
 auto_actif_reel = (vitesse_sec > 0) and (not st.session_state.zoom_pause_active)
-etat_flux_txt = (
-    "ZOOM / PAUSE ACTIF"
-    if st.session_state.zoom_pause_active
-    else (f"DIRECT {vitesse_sec:g}s" if vitesse_sec > 0 else "PAUSE MANUELLE")
-)
 
-if rsi_valeur >= 70:
-  zone_rsi_texte = f"Surachat ({rsi_valeur:.1f})"
-elif rsi_valeur <= 30:
-  zone_rsi_texte = f"Survente ({rsi_valeur:.1f})"
+if hasattr(st, "fragment") and auto_actif_reel:
+  @st.fragment(run_every=float(vitesse_sec))
+  def _fragment_live() -> None:
+    afficher_tableau_de_bord()
+
+  _fragment_live()
 else:
-  zone_rsi_texte = f"Neutre ({rsi_valeur:.1f})"
-
-repere_badge = (
-    f" | 📍 Repère actif ({offset_act:+.4f})" if offset_act != 0.0 else ""
-)
-
-st.markdown(
-    f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
-    f"<span style='font-size:0.85rem;color:#94a3b8;'>"
-    f"(Chiffres: {cible_courante['source_chiffres_txt']} @"
-    f" {cible_courante['heure_bougie']}{repere_badge})</span> "
-    f"| 🕒 {heure_exacte} "
-    f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
-    unsafe_allow_html=True,
-)
-
-if not est_ouvert and bloquer_si_ferme:
-  st.markdown(
-      f"""
-      <div class="box-closed">
-        ⛔ {marche_info['label']}<br/>
-        <span style="font-weight:400;">{marche_info['detail']}</span>
-      </div>
-      """,
-      unsafe_allow_html=True,
-  )
-else:
-  st.markdown(
-      f"""
-      <div class="box-open">
-        🟢 <b>{marche_info['label']}</b> — {marche_info['detail']}
-      </div>
-      """,
-      unsafe_allow_html=True,
-  )
-
-if cible_courante["invalidation_touchee"]:
-  st.markdown(
-      f"""
-      <div class="box-inv-hit">
-        🛑 {cible_courante['invalidation']}
-      </div>
-      """,
-      unsafe_allow_html=True,
-  )
-elif cible_courante["invalidation_proche"]:
-  st.markdown(
-      f"""
-      <div class="box-inv-warn">
-        ⚠️ {cible_courante['invalidation']}
-      </div>
-      """,
-      unsafe_allow_html=True,
-  )
-else:
-  st.markdown(
-      f"""
-      <div class="box-inv-ok">
-        🟢 {cible_courante['invalidation']}
-      </div>
-      """,
-      unsafe_allow_html=True,
-  )
-
-if cible_courante["tp3_franchi"]:
-  st.markdown(
-      f"""
-      <div class="box-tp3-done">
-        🏆 TP3 ({formater_prix(tp3_auto)}) FRANCHI — Cycle complet atteint, tu peux préparer un nouveau plan.
-      </div>
-      """,
-      unsafe_allow_html=True,
-  )
-elif cible_courante["tp1_atteint"]:
-  st.markdown(
-      f"""
-      <div class="box-tp3-done">
-        🎯 <b>{cible_courante['note_paliers']}</b> — TP2 : {formater_prix(tp2_auto)} | TP3 : {formater_prix(tp3_auto)}
-      </div>
-      """,
-      unsafe_allow_html=True,
-  )
-
-st.markdown(
-    f"""
-    <div class="box-favori">
-      ⭐ <b>Scénario favorisé (le plus probable) :</b> {cible_courante['scenario_favori']}
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-tag_html = (
-    f'<span class="tag-up">▲ {direction_aff}</span>'
-    if est_hausse
-    else f'<span class="tag-down">▼ {direction_aff}</span>'
-)
-etat_3b_txt = (
-    '<span class="badge-vert">3/3 bougies validées ✓ (actif)</span>'
-    if cible_courante["trois_validees"]
-    else (
-        f"<span style='color:#94a3b8;'>Bougies validées :"
-        f" {cible_courante['bougies_validees']}/3</span>"
-    )
-)
-
-st.markdown(
-    f"""
-    <div class="box-signal">
-      {tag_html}
-      <b>{liq_info['structure_txt']}</b> — {etat_3b_txt}
-      <div class="chips">
-        <div class="chip">🎯 <b>Entrée auto :</b> {formater_prix(entree_auto)}</div>
-        <div class="chip">✅ <b>Limite auto (= TP1) :</b> {formater_prix(lim_auto)}</div>
-        <div class="chip">🛑 <b>Stop auto (protecteur) :</b> {formater_prix(stop_auto)}</div>
-        <div class="chip">🎯 <b>TP1 (1re clôture) :</b> {formater_prix(tp1_auto)}</div>
-        <div class="chip">🔁 <b>TP2 (relance si TP1 ok) :</b> {formater_prix(tp2_auto)}</div>
-        <div class="chip">⚡ <b>TP3 (fin de cycle) :</b> {formater_prix(tp3_auto)}</div>
-        <div class="chip">📈 <b>RSI (14) :</b> {zone_rsi_texte}</div>
-      </div>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-bsl_html = " | ".join(
-    formater_statut_bsl(x, prix_act, liq_info["haut_recent"])
-    for x in liq_info["bsl"]
-)
-ssl_html = " | ".join(
-    formater_statut_ssl(x, prix_act, liq_info["bas_recent"])
-    for x in liq_info["ssl"]
-)
-scenarios_html = "<br/>".join(f"• {s}" for s in cible_courante["scenarios"])
-
-st.markdown(
-    f"""
-    <div class="box-liq">
-      💧 <b>Liquidity Map (Vert / Rouge selon franchissement)</b><br/>
-      🔴 <b>BSL (au-dessus) :</b> {bsl_html}<br/>
-      🟢 <b>SSL (en dessous) :</b> {ssl_html}<br/><br/>
-      🧭 <b>Scénarios possibles</b><br/>
-      {scenarios_html}
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-
-m1, m2, m3, m4 = st.columns(4)
-m1.metric(
-    "Prix direct",
-    formater_prix(prix_act),
-    delta=f"Entrée : {formater_prix(entree_auto)}",
-    delta_color="off",
-)
-m2.metric(
-    "Limite auto (TP1)",
-    formater_prix(lim_auto),
-    delta=f"+{cible_courante['gain_eur']:.2f} € visés",
-)
-m3.metric(
-    "Stop auto",
-    formater_prix(stop_auto),
-    delta=f"-{cible_courante['risque_eur']:.2f} € max",
-    delta_color="inverse",
-)
-m4.metric(
-    "Taille auto",
-    f"{cible_courante['qte']:.4f}",
-    delta=f"Fonds : {reservoir:.2f} €",
-    delta_color="off",
-)
-
-fig = make_subplots(
-    rows=2,
-    cols=1,
-    shared_xaxes=True,
-    vertical_spacing=0.08,
-    row_heights=[0.74, 0.26],
-    subplot_titles=(
-        (
-            f"Bougies {actif_cible} ({cfg['intervalle']}) | Chiffres"
-            f" ({cible_courante['source_chiffres_txt']}) :"
-            f" {formater_prix(prix_act)}"
-        ),
-        f"RSI (14 — {cible_courante['source_chiffres_txt']}) — {zone_rsi_texte}",
-    ),
-)
-
-fig.add_trace(
-    go.Candlestick(
-        x=df_cible.index,
-        open=df_cible["Open"],
-        high=df_cible["High"],
-        low=df_cible["Low"],
-        close=df_cible["Close"],
-        name="Bougies",
-        increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"),
-        decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444"),
-    ),
-    row=1,
-    col=1,
-)
-
-fig.add_trace(
-    go.Scatter(
-        x=df_cible.index,
-        y=df_cible["EMA_21"],
-        name="EMA 9",
-        line=dict(width=1.5, color="#38bdf8"),
-    ),
-    row=1,
-    col=1,
-)
-fig.add_trace(
-    go.Scatter(
-        x=df_cible.index,
-        y=df_cible["EMA_50"],
-        name="EMA 21",
-        line=dict(width=1.5, color="#f59e0b"),
-    ),
-    row=1,
-    col=1,
-)
-
-for b_lv in liq_info["bsl"]:
-  fr_b = est_bsl_franchi(b_lv, prix_act, liq_info["haut_recent"])
-  col_b = (
-      "rgba(52, 211, 153, 0.45)" if fr_b else "rgba(248, 113, 113, 0.45)"
-  )
-  fig.add_hline(
-      y=b_lv,
-      line_dash="dot",
-      line_width=1.2,
-      line_color=col_b,
-      row=1,
-      col=1,
-  )
-
-for s_lv in liq_info["ssl"]:
-  fr_s = est_ssl_franchi(s_lv, prix_act, liq_info["bas_recent"])
-  col_s = (
-      "rgba(248, 113, 113, 0.45)" if fr_s else "rgba(52, 211, 153, 0.45)"
-  )
-  fig.add_hline(
-      y=s_lv,
-      line_dash="dot",
-      line_width=1.2,
-      line_color=col_s,
-      row=1,
-      col=1,
-  )
-
-pas_temps = (
-    df_cible.index[-1] - df_cible.index[-2]
-    if len(df_cible) >= 2
-    else pd.Timedelta(hours=1)
-)
-x_proj = [
-    df_cible.index[-1],
-    df_cible.index[-1] + pas_temps * 3,
-    df_cible.index[-1] + pas_temps * 6,
-    df_cible.index[-1] + pas_temps * 9,
-]
-y_proj = [prix_act, float(tp1_auto), float(tp2_auto), float(tp3_auto)]
-couleur_sens = "#34d399" if est_hausse else "#f87171"
-
-fig.add_trace(
-    go.Scatter(
-        x=x_proj,
-        y=y_proj,
-        mode="lines+markers",
-        name="Trajectoire imaginée (TP1→TP3)",
-        line=dict(color=couleur_sens, width=2.4, dash="dash"),
-        marker=dict(size=7, color=couleur_sens),
-    ),
-    row=1,
-    col=1,
-)
-
-fig.add_hline(
-    y=entree_auto,
-    line_dash="solid",
-    line_width=1.5,
-    line_color="#60a5fa",
-    row=1,
-    col=1,
-)
-fig.add_hline(
-    y=lim_auto,
-    line_dash="dash",
-    line_width=1.8,
-    line_color="#34d399",
-    row=1,
-    col=1,
-)
-fig.add_hline(
-    y=stop_auto,
-    line_dash="dash",
-    line_width=1.8,
-    line_color="#f87171",
-    row=1,
-    col=1,
-)
-fig.add_hline(
-    y=tp2_auto,
-    line_dash="dot",
-    line_width=1.5,
-    line_color="#facc15",
-    row=1,
-    col=1,
-)
-fig.add_hline(
-    y=tp3_auto,
-    line_dash="dot",
-    line_width=1.5,
-    line_color="#fb923c",
-    row=1,
-    col=1,
-)
-
-fig.add_hrect(
-    y0=70,
-    y1=100,
-    fillcolor="rgba(248, 113, 113, 0.12)",
-    line_width=0,
-    row=2,
-    col=1,
-)
-fig.add_hrect(
-    y0=0,
-    y1=30,
-    fillcolor="rgba(52, 211, 153, 0.12)",
-    line_width=0,
-    row=2,
-    col=1,
-)
-fig.add_trace(
-    go.Scatter(
-        x=df_cible.index,
-        y=df_cible["RSI_14"],
-        name="RSI (14)",
-        line=dict(color="#c084fc", width=1.8),
-    ),
-    row=2,
-    col=1,
-)
-fig.add_hline(
-    y=70,
-    line_dash="dot",
-    line_color="#f87171",
-    row=2,
-    col=1,
-)
-fig.add_hline(
-    y=50,
-    line_dash="dash",
-    line_color="#94a3b8",
-    row=2,
-    col=1,
-)
-fig.add_hline(
-    y=30,
-    line_dash="dot",
-    line_color="#34d399",
-    row=2,
-    col=1,
-)
-
-cle_vue = f"{actif_cible}_{horizon_choix}"
-
-fig.update_xaxes(
-    tickformat="%d/%m %H:%M",
-    showgrid=True,
-    gridcolor="rgba(148,163,184,0.14)",
-    title_text="Date & Heure (Europe/Paris)",
-    row=2,
-    col=1,
-)
-fig.update_xaxes(
-    tickformat="%d/%m %H:%M",
-    showgrid=True,
-    gridcolor="rgba(148,163,184,0.14)",
-    row=1,
-    col=1,
-)
-fig.update_yaxes(
-    showgrid=True,
-    gridcolor="rgba(148,163,184,0.14)",
-    side="right",
-    title_text="Prix",
-    row=1,
-    col=1,
-)
-fig.update_yaxes(
-    showgrid=True,
-    gridcolor="rgba(148,163,184,0.14)",
-    side="right",
-    range=[0, 100],
-    title_text="RSI",
-    row=2,
-    col=1,
-)
-
-fig.update_layout(
-    template="plotly_dark",
-    paper_bgcolor="#0b0f17",
-    plot_bgcolor="#111827",
-    height=600,
-    xaxis_rangeslider_visible=False,
-    hovermode="x unified",
-    uirevision=f"lock_{cle_vue}",
-    legend=dict(
-        orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0
-    ),
-)
-
-st.plotly_chart(fig, use_container_width=True, key=f"chart_{cle_vue}")
-
-if auto_actif_reel:
-  pytime.sleep(float(vitesse_sec))
-  st.rerun()
+  afficher_tableau_de_bord()
+  if auto_actif_reel:
+    pytime.sleep(float(vitesse_sec))
+    st.rerun()
