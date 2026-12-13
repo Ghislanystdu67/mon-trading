@@ -1,5 +1,4 @@
 from datetime import datetime, time
-import time as pytime
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -216,7 +215,7 @@ def categorie_actif(symbole: str) -> str:
   sym = symbole.upper().strip()
   if sym.endswith("-USD") or sym.endswith("-EUR") or sym in {"BTC", "ETH", "SOL"}:
     return "crypto"
-  if sym in {"GC=F", "SI=F", "GOLD", "XAUUSD"}:
+  if sym in {"GC=F", "SI=F", "GOLD", "XAUUSD", "XAUUSD=X"}:
     return "or"
   if sym in {"BZ=F", "CL=F", "BRENT", "OIL"}:
     return "petrole"
@@ -237,8 +236,8 @@ def profil_actif(symbole: str) -> dict:
     return {
         "nom": "Or (GC=F)",
         "focus": (
-            "Or : croiser structure journalière, zones Supply/Demand, FVG,"
-            " liquidité EQH/EQL et rejets/rebonds VWAP."
+            "Or : croiser CRT-D-H/L, zones OB H1/H4, liquidité $$$, Fibonacci"
+            " 0.5–0.786 et rejets/rebonds VWAP."
         ),
     }
   return {
@@ -288,8 +287,12 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
     }
   return {
       "ouvert": True,
-      "label": "OUVERT (Flux actif en semaine)",
-      "detail": "Séance ouverte (coupure quotidienne 23:00 - 00:00, fermé week-end).",
+      "label": (
+          "OUVERT (Flux actif — délai Yahoo ~10 min possible à l'ouverture)"
+      ),
+      "detail": (
+          "Séance ouverte (coupure quotidienne 23:00 - 00:00, fermé week-end)."
+      ),
   }
 
 
@@ -313,7 +316,20 @@ def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 20) -> bool:
   return True
 
 
-@st.cache_data(ttl=1.5)
+def recuperer_dernier_tick_rapide(symbole: str) -> float | None:
+  try:
+    ticker = yf.Ticker(symbole)
+    fi = getattr(ticker, "fast_info", None)
+    if fi is not None:
+      lp = fi.get("last_price") or fi.get("lastPrice")
+      if lp is not None and float(lp) > 0:
+        return float(lp)
+  except Exception:
+    pass
+  return None
+
+
+@st.cache_data(ttl=1.0)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
 ) -> pd.DataFrame:
@@ -324,6 +340,7 @@ def charger_donnees_brutes(
         interval=intervalle,
         progress=False,
         threads=False,
+        prepost=True,
     )
   except Exception:
     return pd.DataFrame()
@@ -349,6 +366,19 @@ def charger_donnees(
   cle_cache = f"{symbole}|{periode}|{intervalle}"
   df_fresh = charger_donnees_brutes(symbole, periode, intervalle)
   if verifier_df_valide(df_fresh, min_lignes=min_lignes):
+    tick_rapide = recuperer_dernier_tick_rapide(symbole)
+    if tick_rapide is not None and tick_rapide > 0:
+      dernier_close = float(df_fresh["Close"].iloc[-1])
+      if abs(tick_rapide - dernier_close) / max(dernier_close, 1e-9) < 0.05:
+        df_fresh = df_fresh.copy()
+        idx_last = df_fresh.index[-1]
+        df_fresh.loc[idx_last, "Close"] = tick_rapide
+        df_fresh.loc[idx_last, "High"] = max(
+            float(df_fresh.loc[idx_last, "High"]), tick_rapide
+        )
+        df_fresh.loc[idx_last, "Low"] = min(
+            float(df_fresh.loc[idx_last, "Low"]), tick_rapide
+        )
     st.session_state.dernier_df_valide[cle_cache] = df_fresh
     return df_fresh
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
@@ -536,7 +566,7 @@ def detecter_orderblocks(
         demand = {
             "bas": float(lows[i]),
             "haut": float(max(opens[i], highs[i])),
-            "label": "Orderblock haussier (Demand)",
+            "label": "OB H1/H4 Demand",
         }
     if supply is None and closes[i] > opens[i]:
       if (
@@ -546,7 +576,7 @@ def detecter_orderblocks(
         supply = {
             "bas": float(min(opens[i], lows[i])),
             "haut": float(highs[i]),
-            "label": "Orderblock baissier (Supply)",
+            "label": "OB H1/H4 Supply",
         }
     if demand is not None and supply is not None:
       break
@@ -560,9 +590,12 @@ def calculer_zone_fib_equilibre(df: pd.DataFrame, prix_act: float) -> dict:
         "swing_low": prix_act * 0.98,
         "swing_high": prix_act * 1.02,
         "eq_50": prix_act,
+        "fib_618": prix_act * 0.995,
         "fib_705": prix_act * 0.99,
-        "fib_79": prix_act * 0.985,
-        "position_txt": "Équilibre (50%)",
+        "fib_786": prix_act * 0.985,
+        "crt_d_h": prix_act * 1.015,
+        "crt_d_l": prix_act * 0.985,
+        "position_txt": "Équilibre (0.5)",
     }
 
   fen = df.tail(min(len(df), 60))
@@ -570,21 +603,29 @@ def calculer_zone_fib_equilibre(df: pd.DataFrame, prix_act: float) -> dict:
   swing_high = float(fen["High"].max())
   amp = max(swing_high - swing_low, 1e-9)
 
+  fen_24 = df.tail(min(len(df), 24))
+  crt_d_h = float(fen_24["High"].max())
+  crt_d_l = float(fen_24["Low"].min())
+
   eq_50 = swing_low + 0.50 * amp
-  fib_705_long = swing_high - 0.705 * amp
-  fib_79_long = swing_high - 0.79 * amp
+  fib_618 = swing_high - 0.618 * amp
+  fib_705 = swing_high - 0.705 * amp
+  fib_786 = swing_high - 0.786 * amp
 
   if prix_act <= eq_50:
-    position_txt = "Zone DISCOUNT (< 50% — favorable achats / repli)"
+    position_txt = "Zone DISCOUNT (< 0.5 — favorable retest & rebond)"
   else:
-    position_txt = "Zone PREMIUM (> 50% — favorable ventes / prises de profit)"
+    position_txt = "Zone PREMIUM (> 0.5 — favorable prises de profit)"
 
   return {
       "swing_low": swing_low,
       "swing_high": swing_high,
       "eq_50": eq_50,
-      "fib_705": fib_705_long,
-      "fib_79": fib_79_long,
+      "fib_618": fib_618,
+      "fib_705": fib_705,
+      "fib_786": fib_786,
+      "crt_d_h": crt_d_h,
+      "crt_d_l": crt_d_l,
       "position_txt": position_txt,
   }
 
@@ -1088,7 +1129,7 @@ spread_points = st.sidebar.number_input(
 )
 
 afficher_zones_smc = st.sidebar.checkbox(
-    "Afficher zones OB / FVG / Fib (50-70.5-79%)", value=True
+    "Afficher zones TradingView (OB / CRT / $$$ / Fib)", value=True
 )
 bloquer_si_ferme = st.sidebar.checkbox(
     "Alerter automatiquement quand le marché est fermé", value=True
@@ -1306,7 +1347,7 @@ def calculer_actif_auto(
   if aligne_journee and biais_j is not None:
     alignement_txt = "ALIGNÉ AVEC LA JOURNÉE (1d)"
   elif biais_j is None:
-    alignement_txt = "JOURNEÉE EN RANGE / NEUTRE"
+    alignement_txt = "JOURNÉE EN RANGE / NEUTRE"
   else:
     alignement_txt = "À CONTRE-SENS DE LA JOURNÉE (1d — prudence)"
 
@@ -1473,16 +1514,14 @@ def calculer_actif_auto(
     )
     scenarios = [
         (
-            "Scénario 1 (Journée & BUY) : vérifier l'alignement avec la"
-            f" journée ({journee_info['sens_txt']}) et la zone"
-            f" {liq['fib_info']['position_txt']} vers TP1"
-            f" ({formater_prix(tp1_v)}) → TP2 ({formater_prix(tp2_v)}) → TP3"
-            f" ({formater_prix(tp3_v)})."
+            "Scénario 1 (Retest Fib 0.618–0.786 & BUY) : repli vers"
+            f" {formater_prix(liq['fib_info']['fib_618'])} puis impulsion"
+            f" vers TP1 ({formater_prix(tp1_v)}) → TP2 ({formater_prix(tp2_v)})"
+            f" → TP3 ({formater_prix(tp3_v)})."
         ),
         (
-            "Scénario 2 (BOS / CHoCH & FVG) : surveiller la cassure de"
-            f" structure ({liq['evenement_smc']}), le retest de zone"
-            " Demand/FVG et le rejet/rebond VWAP"
+            "Scénario 2 (BOS / CHoCH & OB) : surveiller"
+            f" {liq['evenement_smc']}, la zone OB/FVG et le VWAP"
             f" ({formater_prix(liq['vwap'])})."
         ),
         (
@@ -1514,16 +1553,13 @@ def calculer_actif_auto(
     )
     scenarios = [
         (
-            "Scénario 1 (Journée & SELL) : vérifier l'alignement avec la"
-            f" journée ({journee_info['sens_txt']}) et la zone"
-            f" {liq['fib_info']['position_txt']} vers TP1"
-            f" ({formater_prix(tp1_v)}) → TP2 ({formater_prix(tp2_v)}) → TP3"
-            f" ({formater_prix(tp3_v)})."
+            "Scénario 1 (Retest & SELL) : rejet sous résistance/Fib puis"
+            f" impulsion vers TP1 ({formater_prix(tp1_v)}) → TP2"
+            f" ({formater_prix(tp2_v)}) → TP3 ({formater_prix(tp3_v)})."
         ),
         (
-            "Scénario 2 (BOS / CHoCH & FVG) : surveiller la cassure de"
-            f" structure ({liq['evenement_smc']}), le retest de zone"
-            " Supply/FVG et le rejet/rebond VWAP"
+            "Scénario 2 (BOS / CHoCH & OB) : surveiller"
+            f" {liq['evenement_smc']}, la zone Supply/FVG et le VWAP"
             f" ({formater_prix(liq['vwap'])})."
         ),
         (
@@ -1688,7 +1724,7 @@ def afficher_chiffres_live() -> dict:
       f"""
       <div class="box-dual">
         🗓️ <b>Ce que voit la Journée (1d) :</b> {j_info['sens_txt']} — Structure : <b>{j_info['structure']}</b> | Cycle : <b>{j_info['phase']}</b> | Repère : <b>{j_info['evenement']}</b><br/>
-        ⏱️ <b>Ce que tu vois à l'heure ({horizon_choix} / {cible_courante['source_chiffres_txt']}) :</b> <b>{cible_courante['alignement_txt']}</b> — Zone : <b>{liq_info['fib_info']['position_txt']}</b> (Eq 50% : {formater_prix(liq_info['fib_info']['eq_50'])} | 70.5% : {formater_prix(liq_info['fib_info']['fib_705'])})
+        ⏱️ <b>Ce que tu vois à l'heure ({horizon_choix} / {cible_courante['source_chiffres_txt']}) :</b> <b>{cible_courante['alignement_txt']}</b> — Zone : <b>{liq_info['fib_info']['position_txt']}</b> (0.5 : {formater_prix(liq_info['fib_info']['eq_50'])} | 0.618 : {formater_prix(liq_info['fib_info']['fib_618'])} | 0.786 : {formater_prix(liq_info['fib_info']['fib_786'])})
       </div>
       """,
       unsafe_allow_html=True,
@@ -1832,9 +1868,9 @@ def afficher_chiffres_live() -> dict:
   st.markdown(
       f"""
       <div class="box-liq">
-        💧 <b>Liquidité EQH/EQL, Orderblocks & Imbalance / FVG</b><br/>
-        🔴 <b>BSL / EQH (au-dessus) :</b> {bsl_html}<br/>
-        🟢 <b>SSL / EQL (en dessous) :</b> {ssl_html}<br/>
+        💧 <b>Liquidité $$$ / CRT-D-H / CRT-D-L, Orderblocks & FVG</b><br/>
+        🔴 <b>BSL / $$$ (au-dessus) :</b> {bsl_html} | <b>CRT-D-H :</b> {formater_prix(liq_info['fib_info']['crt_d_h'])}<br/>
+        🟢 <b>SSL / EQL (en dessous) :</b> {ssl_html} | <b>CRT-D-L :</b> {formater_prix(liq_info['fib_info']['crt_d_l'])}<br/>
         🧱 <b>Supply / Demand (OB) :</b> {ob_html}<br/>
         🕳️ <b>FVG / Imbalance :</b> {fvg_html}<br/><br/>
         🧭 <b>Scénarios & Conditions de confirmation</b><br/>
@@ -1891,7 +1927,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       vertical_spacing=0.08,
       row_heights=[0.74, 0.26],
       subplot_titles=(
-          f"Bougies {actif_cible} ({cfg['intervalle']})",
+          f"Bougies {actif_cible} ({cfg['intervalle']}) — Style SMC /"
+          " TradingView",
           f"RSI (14 — {cible_courante['source_chiffres_txt']})",
       ),
   )
@@ -1916,7 +1953,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           x=df_cible.index,
           y=df_cible["EMA_21"],
           name="EMA 9",
-          line=dict(width=1.5, color="#38bdf8"),
+          line=dict(width=1.4, color="#38bdf8"),
       ),
       row=1,
       col=1,
@@ -1926,7 +1963,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           x=df_cible.index,
           y=df_cible["EMA_50"],
           name="EMA 21",
-          line=dict(width=1.5, color="#f59e0b"),
+          line=dict(width=1.4, color="#f59e0b"),
       ),
       row=1,
       col=1,
@@ -1936,108 +1973,185 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           x=df_cible.index,
           y=df_cible["VWAP"],
           name="VWAP",
-          line=dict(width=1.8, color="#22d3ee", dash="longdash"),
+          line=dict(width=1.6, color="#22d3ee", dash="longdash"),
       ),
       row=1,
       col=1,
   )
-
-  if afficher_zones_smc:
-    for g in liq_info["fvg_zones"]:
-      fig.add_hrect(
-          y0=g["bas"],
-          y1=g["haut"],
-          fillcolor="rgba(251, 191, 36, 0.14)",
-          line=dict(color="rgba(251, 191, 36, 0.55)", width=1, dash="dot"),
-          row=1,
-          col=1,
-      )
-    if liq_info["obs"]["demand"]:
-      d_z = liq_info["obs"]["demand"]
-      fig.add_hrect(
-          y0=d_z["bas"],
-          y1=d_z["haut"],
-          fillcolor="rgba(16, 185, 129, 0.12)",
-          line=dict(color="rgba(16, 185, 129, 0.45)", width=1),
-          row=1,
-          col=1,
-      )
-    if liq_info["obs"]["supply"]:
-      s_z = liq_info["obs"]["supply"]
-      fig.add_hrect(
-          y0=s_z["bas"],
-          y1=s_z["haut"],
-          fillcolor="rgba(239, 68, 68, 0.12)",
-          line=dict(color="rgba(239, 68, 68, 0.45)", width=1),
-          row=1,
-          col=1,
-      )
-    fig.add_hline(
-        y=liq_info["fib_info"]["eq_50"],
-        line_dash="dashdot",
-        line_width=1.1,
-        line_color="rgba(148, 163, 184, 0.55)",
-        row=1,
-        col=1,
-    )
-    fig.add_hline(
-        y=liq_info["fib_info"]["fib_705"],
-        line_dash="dot",
-        line_width=1.1,
-        line_color="rgba(96, 165, 250, 0.55)",
-        row=1,
-        col=1,
-    )
-
-  for b_lv in liq_info["bsl"]:
-    fr_b = est_bsl_franchi(b_lv, prix_act, liq_info["haut_recent"])
-    col_b = (
-        "rgba(52, 211, 153, 0.45)" if fr_b else "rgba(248, 113, 113, 0.45)"
-    )
-    fig.add_hline(
-        y=b_lv,
-        line_dash="dot",
-        line_width=1.2,
-        line_color=col_b,
-        row=1,
-        col=1,
-    )
-
-  for s_lv in liq_info["ssl"]:
-    fr_s = est_ssl_franchi(s_lv, prix_act, liq_info["bas_recent"])
-    col_s = (
-        "rgba(248, 113, 113, 0.45)" if fr_s else "rgba(52, 211, 153, 0.45)"
-    )
-    fig.add_hline(
-        y=s_lv,
-        line_dash="dot",
-        line_width=1.2,
-        line_color=col_s,
-        row=1,
-        col=1,
-    )
 
   pas_temps = (
       df_cible.index[-1] - df_cible.index[-2]
       if len(df_cible) >= 2
       else pd.Timedelta(hours=1)
   )
+  x_debut_zone = df_cible.index[max(0, len(df_cible) - 35)]
+  x_fin_proj = df_cible.index[-1] + pas_temps * 12
+  x_box_start = df_cible.index[-1]
+  x_box_end = df_cible.index[-1] + pas_temps * 7
+
+  fib_info = liq_info["fib_info"]
+
+  if afficher_zones_smc:
+    if liq_info["obs"]["demand"]:
+      d_z = liq_info["obs"]["demand"]
+      fig.add_shape(
+          type="rect",
+          x0=x_debut_zone,
+          x1=x_fin_proj,
+          y0=d_z["bas"],
+          y1=d_z["haut"],
+          fillcolor="rgba(56, 189, 248, 0.16)",
+          line=dict(color="rgba(56, 189, 248, 0.55)", width=1),
+          row=1,
+          col=1,
+      )
+      fig.add_annotation(
+          x=df_cible.index[-1],
+          y=0.5 * (d_z["bas"] + d_z["haut"]),
+          text="OB H4 / Demand",
+          showarrow=False,
+          font=dict(color="#7dd3fc", size=11),
+          row=1,
+          col=1,
+      )
+    if liq_info["obs"]["supply"]:
+      s_z = liq_info["obs"]["supply"]
+      fig.add_shape(
+          type="rect",
+          x0=x_debut_zone,
+          x1=x_fin_proj,
+          y0=s_z["bas"],
+          y1=s_z["haut"],
+          fillcolor="rgba(244, 63, 94, 0.16)",
+          line=dict(color="rgba(244, 63, 94, 0.55)", width=1),
+          row=1,
+          col=1,
+      )
+      fig.add_annotation(
+          x=df_cible.index[-1],
+          y=0.5 * (s_z["bas"] + s_z["haut"]),
+          text="OB H1 / Supply",
+          showarrow=False,
+          font=dict(color="#fda4af", size=11),
+          row=1,
+          col=1,
+      )
+
+    for g in liq_info["fvg_zones"]:
+      fig.add_hrect(
+          y0=g["bas"],
+          y1=g["haut"],
+          fillcolor="rgba(251, 191, 36, 0.12)",
+          line=dict(color="rgba(251, 191, 36, 0.45)", width=1, dash="dot"),
+          row=1,
+          col=1,
+      )
+
+    for niv_fib, nom_fib in [
+        (fib_info["eq_50"], f"0.5 ({formater_prix(fib_info['eq_50'])})"),
+        (
+            fib_info["fib_618"],
+            f"0.618 ({formater_prix(fib_info['fib_618'])})",
+        ),
+        (
+            fib_info["fib_786"],
+            f"0.786 ({formater_prix(fib_info['fib_786'])})",
+        ),
+    ]:
+      fig.add_hline(
+          y=niv_fib,
+          line_dash="dot",
+          line_width=1.0,
+          line_color="rgba(148, 163, 184, 0.55)",
+          annotation_text=nom_fib,
+          annotation_position="right",
+          annotation_font=dict(size=10, color="#cbd5e1"),
+          row=1,
+          col=1,
+      )
+
+    fig.add_hline(
+        y=fib_info["crt_d_h"],
+        line_dash="solid",
+        line_width=1.2,
+        line_color="rgba(248, 113, 113, 0.7)",
+        annotation_text=f"CRT-D-H ({formater_prix(fib_info['crt_d_h'])})",
+        annotation_position="top left",
+        annotation_font=dict(size=10, color="#fca5a5"),
+        row=1,
+        col=1,
+    )
+    fig.add_hline(
+        y=fib_info["crt_d_l"],
+        line_dash="solid",
+        line_width=1.2,
+        line_color="rgba(52, 211, 153, 0.7)",
+        annotation_text=f"CRT-D-L ({formater_prix(fib_info['crt_d_l'])})",
+        annotation_position="bottom left",
+        annotation_font=dict(size=10, color="#6ee7b7"),
+        row=1,
+        col=1,
+    )
+
+    # Boîte Position TradingView (Rouge = Risque Stop, Bleu = Objectif TP)
+    fig.add_shape(
+        type="rect",
+        x0=x_box_start,
+        x1=x_box_end,
+        y0=min(entree_auto, stop_auto),
+        y1=max(entree_auto, stop_auto),
+        fillcolor="rgba(239, 68, 68, 0.25)",
+        line=dict(color="rgba(239, 68, 68, 0.7)", width=1),
+        row=1,
+        col=1,
+    )
+    fig.add_shape(
+        type="rect",
+        x0=x_box_start,
+        x1=x_box_end,
+        y0=min(entree_auto, tp2_auto),
+        y1=max(entree_auto, tp2_auto),
+        fillcolor="rgba(59, 130, 246, 0.24)",
+        line=dict(color="rgba(59, 130, 246, 0.7)", width=1),
+        row=1,
+        col=1,
+    )
+
+  # Trajectoire scénario : retest Fib/zone puis impulsion TP1 -> TP2 -> TP3
+  if est_hausse:
+    point_retest = max(
+        stop_auto + abs(entree_auto - stop_auto) * 0.25,
+        min(prix_act, fib_info["fib_618"]),
+    )
+  else:
+    point_retest = min(
+        stop_auto - abs(stop_auto - entree_auto) * 0.25,
+        max(prix_act, fib_info["eq_50"]),
+    )
+
   x_proj = [
       df_cible.index[-1],
-      df_cible.index[-1] + pas_temps * 3,
-      df_cible.index[-1] + pas_temps * 6,
-      df_cible.index[-1] + pas_temps * 9,
+      df_cible.index[-1] + pas_temps * 2,
+      df_cible.index[-1] + pas_temps * 5,
+      df_cible.index[-1] + pas_temps * 8,
+      df_cible.index[-1] + pas_temps * 11,
   ]
-  y_proj = [prix_act, float(tp1_auto), float(tp2_auto), float(tp3_auto)]
-  couleur_sens = "#34d399" if est_hausse else "#f87171"
+  y_proj = [
+      prix_act,
+      float(point_retest),
+      float(tp1_auto),
+      float(tp2_auto),
+      float(tp3_auto),
+  ]
+  couleur_sens = "#38bdf8" if est_hausse else "#f87171"
 
   fig.add_trace(
       go.Scatter(
           x=x_proj,
           y=y_proj,
           mode="lines+markers",
-          name="Trajectoire imaginée (TP1→TP3)",
-          line=dict(color=couleur_sens, width=2.4, dash="dash"),
+          name="Scénario retest → impulsion (TP1→TP3)",
+          line=dict(color=couleur_sens, width=2.5),
           marker=dict(size=7, color=couleur_sens),
       ),
       row=1,
@@ -2047,7 +2161,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   fig.add_hline(
       y=entree_auto,
       line_dash="solid",
-      line_width=1.5,
+      line_width=1.4,
       line_color="#60a5fa",
       row=1,
       col=1,
@@ -2055,32 +2169,22 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   fig.add_hline(
       y=lim_auto,
       line_dash="dash",
-      line_width=1.8,
+      line_width=1.6,
       line_color="#34d399",
+      annotation_text=f"TP1 / $$$ ({formater_prix(lim_auto)})",
+      annotation_position="top right",
+      annotation_font=dict(size=10, color="#34d399"),
       row=1,
       col=1,
   )
   fig.add_hline(
       y=stop_auto,
       line_dash="dash",
-      line_width=1.8,
+      line_width=1.6,
       line_color="#f87171",
-      row=1,
-      col=1,
-  )
-  fig.add_hline(
-      y=tp2_auto,
-      line_dash="dot",
-      line_width=1.5,
-      line_color="#facc15",
-      row=1,
-      col=1,
-  )
-  fig.add_hline(
-      y=tp3_auto,
-      line_dash="dot",
-      line_width=1.5,
-      line_color="#fb923c",
+      annotation_text=f"Stop ({formater_prix(stop_auto)})",
+      annotation_position="bottom right",
+      annotation_font=dict(size=10, color="#f87171"),
       row=1,
       col=1,
   )
@@ -2172,7 +2276,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       template="plotly_dark",
       paper_bgcolor="#0b0f17",
       plot_bgcolor="#111827",
-      height=600,
+      height=620,
       xaxis_rangeslider_visible=False,
       hovermode="x unified",
       uirevision=f"lock_{cle_vue}",
