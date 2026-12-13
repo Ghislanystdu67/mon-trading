@@ -313,13 +313,17 @@ def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 20) -> bool:
   return True
 
 
-@st.cache_data(ttl=2.0)
+@st.cache_data(ttl=1.5)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
 ) -> pd.DataFrame:
   try:
     df_tmp = yf.download(
-        symbole, period=periode, interval=intervalle, progress=False, threads=False
+        symbole,
+        period=periode,
+        interval=intervalle,
+        progress=False,
+        threads=False,
     )
   except Exception:
     return pd.DataFrame()
@@ -1247,10 +1251,21 @@ def calculer_actif_auto(
   ).average_true_range()
 
   prix_v = float(close_s.iloc[-1])
+  prix_brut_v = prix_v - offset_repere
   atr_v = (
       float(atr_s.iloc[-1])
       if pd.notna(atr_s.iloc[-1]) and atr_s.iloc[-1] > 0
       else prix_v * 0.008
+  )
+
+  cle_prix_brut = f"prix_brut_{symbole}"
+  cle_maj_prix = f"maj_prix_{symbole}"
+  prix_brut_prec = st.session_state.get(cle_prix_brut)
+  if prix_brut_prec is None or abs(prix_brut_v - float(prix_brut_prec)) > 1e-9:
+    st.session_state[cle_prix_brut] = prix_brut_v
+    st.session_state[cle_maj_prix] = heure_paris_maintenant()
+  dernier_chgt_brut = st.session_state.get(
+      cle_maj_prix, heure_paris_maintenant()
   )
 
   cle_plan = f"{symbole}|{source_chiffres_txt}"
@@ -1546,6 +1561,7 @@ def calculer_actif_auto(
       "journee_info": journee_info,
       "alignement_txt": alignement_txt,
       "prix": prix_v,
+      "dernier_chgt_brut": dernier_chgt_brut,
       "offset_repere": offset_repere,
       "spread_val": spread_val,
       "contexte_txt": contexte_txt,
@@ -1609,6 +1625,7 @@ def afficher_chiffres_live() -> dict:
       float(liq_info["rsi_act"]) if pd.notna(liq_info["rsi_act"]) else 50.0
   )
   heure_exacte = heure_paris_maintenant()
+  dernier_chgt_brut = cible_courante["dernier_chgt_brut"]
   offset_act = cible_courante["offset_repere"]
 
   etat_flux_txt = (
@@ -1641,6 +1658,8 @@ def afficher_chiffres_live() -> dict:
       f"(Chiffres: {cible_courante['source_chiffres_txt']} @"
       f" {cible_courante['heure_bougie']}{repere_badge}{spread_badge})</span> "
       f"| 🕒 {heure_exacte} "
+      f"<span style='font-size:0.85rem;color:#fbbf24;'>| Dernier chgt:"
+      f" {dernier_chgt_brut}</span> "
       f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
       unsafe_allow_html=True,
   )
