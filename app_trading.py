@@ -51,6 +51,14 @@ st.markdown(
         color: #dbeafe;
         font-size: 0.92rem;
       }
+      .box-dual {
+        background: #10192b;
+        border: 1px solid #2a3d5e;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        font-size: 0.9rem;
+      }
       .box-liq {
         background: #0f172a;
         border: 1px solid #1e293b;
@@ -219,23 +227,23 @@ def profil_actif(symbole: str) -> dict:
     return {
         "nom": "Bitcoin (BTC)",
         "focus": (
-            "BTC : filtrer les faux départs en compression/triangle, exiger"
-            " cassure nette + confirmation momentum/VWAP."
+            "BTC : vérifier le biais journalier, filtrer les faux départs en"
+            " compression/range et exiger cassure + retest/confirmation."
         ),
     }
   if cat == "or":
     return {
         "nom": "Or (GC=F)",
         "focus": (
-            "Or : surveiller rejets/rebonds VWAP, liquidité BSL/SSL, gaps et"
-            " réactions macro/taux."
+            "Or : croiser structure journalière, zones Supply/Demand, FVG,"
+            " liquidité EQH/EQL et rejets/rebonds VWAP."
         ),
     }
   return {
       "nom": "Pétrole Brent (BZ=F)",
       "focus": (
-          "Pétrole : gérer les impulsions, rejets VWAP et gaps avec prudence"
-          " tant que la cassure n'est pas validée."
+          "Pétrole : lire la journée (impulsion/consolidation), surveiller"
+          " BOS/CHoCH, FVG/gaps et rejets VWAP sans anticiper en range."
       ),
   }
 
@@ -252,7 +260,7 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
           "label": "PRÉ-OUVERTURE BTC / CRYPTO (00:00 - 04:00)",
           "detail": (
               "Pré-ouverture 00:00 - 04:00 puis négociation standard 04:00 -"
-              " 00:00 (attention aux coupures/transitions vers 00:00)."
+              " 00:00 (attention aux transitions vers 00:00)."
           ),
       }
     return {
@@ -291,7 +299,7 @@ def formater_prix(val: float) -> str:
   return f"{val:.6f}"
 
 
-def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 30) -> bool:
+def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 20) -> bool:
   if df is None or df.empty or len(df) < min_lignes:
     return False
   requis = {"Open", "High", "Low", "Close"}
@@ -330,7 +338,7 @@ def charger_donnees_brutes(
 
 
 def charger_donnees(
-    symbole: str, periode: str, intervalle: str, min_lignes: int = 30
+    symbole: str, periode: str, intervalle: str, min_lignes: int = 20
 ) -> pd.DataFrame:
   cle_cache = f"{symbole}|{periode}|{intervalle}"
   df_fresh = charger_donnees_brutes(symbole, periode, intervalle)
@@ -363,20 +371,20 @@ def analyser_anatomie_bougies(df: pd.DataFrame) -> dict:
   ratio_meche_bas = meche_bas / amplitude
   ratio_meche_haut = meche_haut / amplitude
 
-  if corps < amplitude * 0.20 and max(ratio_meche_bas, ratio_meche_haut) > 0.40:
+  if corps < amplitude * 0.22 and max(ratio_meche_bas, ratio_meche_haut) > 0.38:
     if ratio_meche_bas > ratio_meche_haut:
       return {
           "lecture_bougie": (
-              f"Rejet bas marqué ({ratio_corps_pct:.0f}% corps / longue mèche"
-              " basse → acheteurs actifs)"
+              f"Rejet bas / indécision ({ratio_corps_pct:.0f}% corps, mèche"
+              " basse marquée → acheteurs réagissent)"
           ),
           "biais_bougie": 1,
           "ratio_corps_pct": ratio_corps_pct,
       }
     return {
         "lecture_bougie": (
-            f"Rejet haut marqué ({ratio_corps_pct:.0f}% corps / longue mèche"
-            " haute → vendeurs actifs)"
+            f"Rejet haut / indécision ({ratio_corps_pct:.0f}% corps, mèche"
+            " haute marquée → vendeurs réagissent)"
         ),
         "biais_bougie": -1,
         "ratio_corps_pct": ratio_corps_pct,
@@ -386,7 +394,7 @@ def analyser_anatomie_bougies(df: pd.DataFrame) -> dict:
     return {
         "lecture_bougie": (
             f"Bougie haussière franche ({ratio_corps_pct:.0f}% corps →"
-            " domination acheteurs)"
+            " poussée acheteurs)"
         ),
         "biais_bougie": 2,
         "ratio_corps_pct": ratio_corps_pct,
@@ -395,7 +403,7 @@ def analyser_anatomie_bougies(df: pd.DataFrame) -> dict:
     return {
         "lecture_bougie": (
             f"Bougie baissière franche ({ratio_corps_pct:.0f}% corps →"
-            " domination vendeurs)"
+            " poussée vendeurs)"
         ),
         "biais_bougie": -2,
         "ratio_corps_pct": ratio_corps_pct,
@@ -403,8 +411,7 @@ def analyser_anatomie_bougies(df: pd.DataFrame) -> dict:
 
   return {
       "lecture_bougie": (
-          f"Bougie mixte / indécision ({ratio_corps_pct:.0f}% corps, mèches"
-          " équilibrées)"
+          f"Bougie mixte / indécision IC ({ratio_corps_pct:.0f}% corps)"
       ),
       "biais_bougie": 0,
       "ratio_corps_pct": ratio_corps_pct,
@@ -461,100 +468,213 @@ def detecter_rejets_vwap(
   }
 
 
-def detecter_figure_structurelle(
-    df: pd.DataFrame, pics_idx: list[int], creux_idx: list[int], atr_v: float
-) -> dict:
-  highs = df["High"].to_numpy(dtype=float)
-  lows = df["Low"].to_numpy(dtype=float)
-  closes = df["Close"].to_numpy(dtype=float)
-  prix_act = float(closes[-1])
-
-  figure_txt = "Aucune figure géométrique marquée"
-  biais_figure = None
-
-  if len(pics_idx) >= 3 and len(creux_idx) >= 2:
-    p1, p2, p3 = [float(highs[i]) for i in pics_idx[-3:]]
-    c1, c2 = [float(lows[i]) for i in creux_idx[-2:]]
-    neckline = min(c1, c2)
-    if p2 > p1 * 1.0015 and p2 > p3 * 1.0015:
-      if prix_act < neckline:
-        figure_txt = (
-            f"Tête-épaules cassée sous ligne de cou ({formater_prix(neckline)})"
-            " → retest / baisse surveillée"
-        )
-        biais_figure = False
-      else:
-        figure_txt = (
-            "Structure tête-épaules en formation (ligne de cou"
-            f" {formater_prix(neckline)})"
-        )
-
-  if len(pics_idx) >= 2 and len(creux_idx) >= 2:
-    recent_h = [float(highs[i]) for i in pics_idx[-2:]]
-    recent_l = [float(lows[i]) for i in creux_idx[-2:]]
-    amplitude_act = float(np.max(highs[-5:]) - np.min(lows[-5:]))
-    amplitude_prec = float(np.max(highs[-15:-5]) - np.min(lows[-15:-5]))
-    proche_sommet = amplitude_act < max(amplitude_prec * 0.55, atr_v * 0.9)
-
-    if recent_h[1] < recent_h[0] and recent_l[1] > recent_l[0]:
-      if proche_sommet:
-        figure_txt = (
-            "Triangle symétrique proche du sommet (apex) → risque de cassure"
-            " franche (attendre sortie)"
-        )
-      else:
-        figure_txt = (
-            "Compression en triangle symétrique → attendre cassure nette"
-            " avant d'anticiper"
-        )
-
-  return {"figure_txt": figure_txt, "biais_figure": biais_figure}
-
-
-def detecter_gaps_bougies(
-    df: pd.DataFrame, prix_act: float, atr_v: float, max_gaps: int = 3
+def detecter_fvg_imbalance(
+    df: pd.DataFrame, prix_act: float, atr_v: float, max_fvg: int = 3
 ) -> list[dict]:
   if df is None or len(df) < 4:
     return []
 
   highs = df["High"].to_numpy(dtype=float)
   lows = df["Low"].to_numpy(dtype=float)
-  seuil_gap = max(atr_v * 0.45, prix_act * 0.0018)
-  gaps = []
+  seuil = max(atr_v * 0.30, prix_act * 0.0012)
+  zones = []
 
-  debut_scan = max(1, len(df) - 80)
-  for i in range(debut_scan, len(df)):
-    if lows[i] > highs[i - 1] + seuil_gap:
-      bas_g = float(highs[i - 1])
-      haut_g = float(lows[i])
-      non_comble = (
-          float(np.min(lows[i:])) > bas_g + (haut_g - bas_g) * 0.25
-      )
-      if non_comble:
-        gaps.append({
-            "type": "GAP HAUSSIER",
-            "bas": bas_g,
-            "haut": haut_g,
-            "milieu": 0.5 * (bas_g + haut_g),
-            "distance": abs(prix_act - 0.5 * (bas_g + haut_g)),
+  debut = max(1, len(df) - 70)
+  for i in range(debut, len(df) - 1):
+    if lows[i + 1] > highs[i - 1] + seuil:
+      bas_z = float(highs[i - 1])
+      haut_z = float(lows[i + 1])
+      if float(np.min(lows[i + 1 :])) > bas_z + (haut_z - bas_z) * 0.20:
+        zones.append({
+            "type": "FVG / Imbalance haussier (Demand)",
+            "bas": bas_z,
+            "haut": haut_z,
+            "dist": abs(prix_act - 0.5 * (bas_z + haut_z)),
         })
-    elif highs[i] < lows[i - 1] - seuil_gap:
-      bas_g = float(highs[i])
-      haut_g = float(lows[i - 1])
-      non_comble = (
-          float(np.max(highs[i:])) < haut_g - (haut_g - bas_g) * 0.25
-      )
-      if non_comble:
-        gaps.append({
-            "type": "GAP BAISSIER",
-            "bas": bas_g,
-            "haut": haut_g,
-            "milieu": 0.5 * (bas_g + haut_g),
-            "distance": abs(prix_act - 0.5 * (bas_g + haut_g)),
+    elif highs[i + 1] < lows[i - 1] - seuil:
+      bas_z = float(highs[i + 1])
+      haut_z = float(lows[i - 1])
+      if float(np.max(highs[i + 1 :])) < haut_z - (haut_z - bas_z) * 0.20:
+        zones.append({
+            "type": "FVG / Imbalance baissier (Supply)",
+            "bas": bas_z,
+            "haut": haut_z,
+            "dist": abs(prix_act - 0.5 * (bas_z + haut_z)),
         })
 
-  gaps_tries = sorted(gaps, key=lambda g: g["distance"])
-  return gaps_tries[:max_gaps]
+  zones.sort(key=lambda z: z["dist"])
+  return zones[:max_fvg]
+
+
+def detecter_orderblocks(
+    df: pd.DataFrame, prix_act: float, atr_v: float
+) -> dict:
+  if df is None or len(df) < 6:
+    return {"demand": None, "supply": None}
+
+  opens = df["Open"].to_numpy(dtype=float)
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+
+  demand = None
+  supply = None
+  seuil_impulsion = max(atr_v * 0.85, prix_act * 0.0025)
+
+  for i in range(len(df) - 3, max(1, len(df) - 55), -1):
+    if demand is None and closes[i] < opens[i]:
+      if float(np.max(highs[i + 1 : min(len(df), i + 4)])) - lows[i] >= seuil_impulsion:
+        demand = {
+            "bas": float(lows[i]),
+            "haut": float(max(opens[i], highs[i])),
+            "label": "Orderblock haussier (Demand)",
+        }
+    if supply is None and closes[i] > opens[i]:
+      if highs[i] - float(np.min(lows[i + 1 : min(len(df), i + 4)])) >= seuil_impulsion:
+        supply = {
+            "bas": float(min(opens[i], lows[i])),
+            "haut": float(highs[i]),
+            "label": "Orderblock baissier (Supply)",
+        }
+    if demand is not None and supply is not None:
+      break
+
+  return {"demand": demand, "supply": supply}
+
+
+def calculer_zone_fib_equilibre(
+    df: pd.DataFrame, prix_act: float
+) -> dict:
+  if df is None or len(df) < 10:
+    return {
+        "swing_low": prix_act * 0.98,
+        "swing_high": prix_act * 1.02,
+        "eq_50": prix_act,
+        "fib_705": prix_act * 0.99,
+        "fib_79": prix_act * 0.985,
+        "position_txt": "Équilibre (50%)",
+    }
+
+  fen = df.tail(min(len(df), 60))
+  swing_low = float(fen["Low"].min())
+  swing_high = float(fen["High"].max())
+  amp = max(swing_high - swing_low, 1e-9)
+
+  eq_50 = swing_low + 0.50 * amp
+  fib_705_long = swing_high - 0.705 * amp
+  fib_79_long = swing_high - 0.79 * amp
+
+  if prix_act <= eq_50:
+    position_txt = "Zone DISCOUNT (< 50% — favorable achats / repli)"
+  else:
+    position_txt = "Zone PREMIUM (> 50% — favorable ventes / prises de profit)"
+
+  return {
+      "swing_low": swing_low,
+      "swing_high": swing_high,
+      "eq_50": eq_50,
+      "fib_705": fib_705_long,
+      "fib_79": fib_79_long,
+      "position_txt": position_txt,
+  }
+
+
+def analyser_structure_smc(
+    df: pd.DataFrame, atr_v: float, prix_act: float
+) -> dict:
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+  n = len(df)
+
+  pics_idx = []
+  creux_idx = []
+  for i in range(max(1, n - 90), n - 1):
+    if highs[i] >= highs[i - 1] and highs[i] >= highs[i + 1]:
+      pics_idx.append(i)
+    if lows[i] <= lows[i - 1] and lows[i] <= lows[i + 1]:
+      creux_idx.append(i)
+
+  structure_label = "Range (EQH / EQL — consolidation)"
+  biais_structure: bool | None = None
+  evenement_smc = "Surveillance BOS / CHoCH"
+
+  if len(pics_idx) >= 2 and len(creux_idx) >= 2:
+    h_prev, h_last = float(highs[pics_idx[-2]]), float(highs[pics_idx[-1]])
+    l_prev, l_last = float(lows[creux_idx[-2]]), float(lows[creux_idx[-1]])
+
+    if h_last > h_prev and l_last > l_prev:
+      structure_label = "Haussière (HH / HL)"
+      if prix_act < l_last:
+        biais_structure = False
+        evenement_smc = (
+            f"CHoCH baissier (cassure dernier creux HL {formater_prix(l_last)})"
+        )
+      elif prix_act > h_last:
+        biais_structure = True
+        evenement_smc = (
+            f"BOS haussier (cassure dernier sommet HH {formater_prix(h_last)})"
+        )
+      else:
+        biais_structure = True
+        evenement_smc = (
+            "Continuation HH/HL (surveillance BOS au-dessus de"
+            f" {formater_prix(h_last)})"
+        )
+    elif h_last < h_prev and l_last < l_prev:
+      structure_label = "Baissière (LH / LL)"
+      if prix_act > h_last:
+        biais_structure = True
+        evenement_smc = (
+            f"CHoCH haussier (cassure dernier sommet LH {formater_prix(h_last)})"
+        )
+      elif prix_act < l_last:
+        biais_structure = False
+        evenement_smc = (
+            f"BOS baissier (cassure dernier creux LL {formater_prix(l_last)})"
+        )
+      else:
+        biais_structure = False
+        evenement_smc = (
+            "Continuation LH/LL (surveillance BOS sous"
+            f" {formater_prix(l_last)})"
+        )
+    else:
+      structure_label = "Range / Transition (EQH / EQL)"
+      evenement_smc = "Attente cassure nette (BOS) ou retournement (CHoCH)"
+
+  amp_recente = (
+      float(np.max(highs[-6:]) - np.min(lows[-6:])) if n >= 6 else atr_v
+  )
+  amp_fond = (
+      float(np.max(highs[-24:-6]) - np.min(lows[-24:-6]))
+      if n >= 24
+      else amp_recente
+  )
+
+  if amp_recente < max(amp_fond * 0.55, atr_v * 1.1):
+    phase_cycle = "Consolidation / Range"
+  elif abs(float(closes[-1] - closes[-6])) > atr_v * 2.2 if n >= 6 else False:
+    phase_cycle = "Expansion / Impulsion"
+  elif biais_structure is True and float(closes[-1]) < float(
+      EMAIndicator(close=df["Close"], window=min(21, n)).ema_indicator().iloc[-1]
+  ):
+    phase_cycle = "Retracement / Correction"
+  elif biais_structure is False and float(closes[-1]) > float(
+      EMAIndicator(close=df["Close"], window=min(21, n)).ema_indicator().iloc[-1]
+  ):
+    phase_cycle = "Retracement / Correction"
+  else:
+    phase_cycle = "Renversement / Transition"
+
+  return {
+      "pics_idx": pics_idx,
+      "creux_idx": creux_idx,
+      "structure_label": structure_label,
+      "biais_structure": biais_structure,
+      "evenement_smc": evenement_smc,
+      "phase_cycle": phase_cycle,
+  }
 
 
 def evaluer_3_bougies_persistant(
@@ -647,16 +767,9 @@ def calculer_liquidite_et_structure(
   opens = df["Open"].to_numpy(dtype=float)
   n = len(df)
 
-  fenetre = min(n, 140)
-  start_i = n - fenetre
-  pics_idx = []
-  creux_idx = []
-
-  for i in range(max(start_i + 1, 1), n - 1):
-    if highs[i] >= highs[i - 1] and highs[i] >= highs[i + 1]:
-      pics_idx.append(i)
-    if lows[i] <= lows[i - 1] and lows[i] <= lows[i + 1]:
-      creux_idx.append(i)
+  smc = analyser_structure_smc(df, atr_v, prix_act)
+  pics_idx = smc["pics_idx"]
+  creux_idx = smc["creux_idx"]
 
   marge_prix = max(atr_v * 0.25, prix_act * 0.001)
   bsl_candidats = sorted([
@@ -692,11 +805,12 @@ def calculer_liquidite_et_structure(
     last_s = ssl_3[-1] if ssl_3 else prix_act
     ssl_3.append(max(0.0001, last_s - pas_base * (0.75 + 0.45 * len(ssl_3))))
 
-  gaps = detecter_gaps_bougies(df, prix_act, atr_v, max_gaps=3)
+  fvg_zones = detecter_fvg_imbalance(df, prix_act, atr_v, max_fvg=3)
+  obs = detecter_orderblocks(df, prix_act, atr_v)
+  fib_info = calculer_zone_fib_equilibre(df, prix_act)
   vwap_serie = calculer_vwap_serie(df, fenetre=24)
   vwap_act = float(vwap_serie.iloc[-1])
   vwap_info = detecter_rejets_vwap(df, vwap_serie, atr_v)
-  fig_info = detecter_figure_structurelle(df, pics_idx, creux_idx, atr_v)
   anat_info = analyser_anatomie_bougies(df)
 
   derniers_closes = closes[-4:] if n >= 4 else closes
@@ -733,6 +847,7 @@ def calculer_liquidite_et_structure(
   retournement_rapide = bool(
       cassure_hausse
       or cassure_baisse
+      or "CHoCH" in smc["evenement_smc"]
       or (
           bougies_vertes_4 >= 3
           and delta_rsi > 2.5
@@ -760,6 +875,8 @@ def calculer_liquidite_et_structure(
     score_hausse += 1
   if anat_info["biais_bougie"] > 0:
     score_hausse += 1
+  if smc["biais_structure"] is True:
+    score_hausse += 1
 
   score_baisse = 0
   if pente_3 < -seuil_bascule:
@@ -776,6 +893,8 @@ def calculer_liquidite_et_structure(
     score_baisse += 1
   if anat_info["biais_bougie"] < 0:
     score_baisse += 1
+  if smc["biais_structure"] is False:
+    score_baisse += 1
 
   corps_moyen_3 = (
       float(np.mean(np.abs(closes[-4:-1] - opens[-4:-1])))
@@ -786,10 +905,14 @@ def calculer_liquidite_et_structure(
 
   if cassure_baisse or (pente_3 < -seuil_bascule and bougies_vertes_4 <= 1):
     sens_brut = False
-    structure_txt = "Cassure / poussée baissière confirmée → vers SSL / TP"
+    structure_txt = (
+        f"{smc['structure_label']} | {smc['evenement_smc']} → vers SSL / TP"
+    )
   elif cassure_hausse or (pente_3 > seuil_bascule and bougies_vertes_4 >= 3):
     sens_brut = True
-    structure_txt = "Cassure / poussée haussière confirmée → vers BSL / TP"
+    structure_txt = (
+        f"{smc['structure_label']} | {smc['evenement_smc']} → vers BSL / TP"
+    )
   elif compression_active and not cassure_hausse and not cassure_baisse:
     sens_brut = (
         sens_precedent
@@ -797,8 +920,8 @@ def calculer_liquidite_et_structure(
         else bool(score_hausse >= score_baisse)
     )
     structure_txt = (
-        "Zone resserrée (triangle/biseau) : attendre sortie nette + retest"
-        " avant d'anticiper"
+        f"{smc['structure_label']} ({smc['phase_cycle']}) : attendre cassure"
+        " nette + retest"
     )
   elif (
       sens_precedent is not None
@@ -807,33 +930,29 @@ def calculer_liquidite_et_structure(
   ):
     sens_brut = sens_precedent
     structure_txt = (
-        "Hausse maintenue (zone tampon active, sans bascule brusque)"
+        f"{smc['structure_label']} — Hausse maintenue (zone tampon active)"
         if sens_brut
-        else "Baisse maintenue (zone tampon active, sans bascule brusque)"
+        else f"{smc['structure_label']} — Baisse maintenue (zone tampon active)"
     )
-  elif pente_3 < -seuil_bascule and ema_court <= ema_21 * 1.001:
-    sens_brut = False
-    structure_txt = "Baisse prioritaire sur les bougies (malgré RSI bas)"
-  elif pente_3 > seuil_bascule and ema_court >= ema_21 * 0.999:
-    sens_brut = True
-    structure_txt = "Hausse prioritaire sur les bougies (malgré RSI haut)"
   else:
     sens_brut = bool(score_hausse >= score_baisse)
     structure_txt = (
-        "Reprise courte en cours (surveillance résistance BSL)"
-        if sens_brut
-        else "Repli court en cours (surveillance support SSL)"
+        f"{smc['structure_label']} | {smc['evenement_smc']}"
     )
 
   return {
       "bsl": bsl_3,
       "ssl": ssl_3,
-      "gaps": gaps,
+      "fvg_zones": fvg_zones,
+      "obs": obs,
+      "fib_info": fib_info,
       "vwap": vwap_act,
       "vwap_serie": vwap_serie,
       "vwap_info": vwap_info,
-      "figure_txt": fig_info["figure_txt"],
-      "biais_figure": fig_info["biais_figure"],
+      "structure_label": smc["structure_label"],
+      "biais_structure": smc["biais_structure"],
+      "evenement_smc": smc["evenement_smc"],
+      "phase_cycle": smc["phase_cycle"],
       "lecture_bougie": anat_info["lecture_bougie"],
       "sens_brut": sens_brut,
       "retournement_rapide": retournement_rapide,
@@ -853,7 +972,7 @@ def calculer_liquidite_et_structure(
 config_horizon = {
     "1h (moyen)": {"periode": "2mo", "intervalle": "1h", "mult_stop": 0.95},
     "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 0.85},
-    "1d (swing)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.10},
+    "1d (journalier)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.10},
 }
 
 config_chiffres_rapides = {
@@ -873,9 +992,18 @@ if not tickers:
 
 actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
 
+mode_lecture_journee = st.sidebar.selectbox(
+    "Lecture Journée (1d) vs À l'heure",
+    options=[
+        "Option B : Côte à côte (Journée 1d + À l'heure)",
+        "Option A : Journée (1d) filtre le sens à l'heure",
+    ],
+    index=0,
+)
+
 horizon_choix = st.sidebar.selectbox(
-    "Bougies graphique",
-    options=["1h (moyen)", "15m (rapide)", "1d (swing)"],
+    "Bougies graphique ('à l'heure')",
+    options=["1h (moyen)", "15m (rapide)", "1d (journalier)"],
     index=0,
 )
 cfg = config_horizon[horizon_choix]
@@ -949,6 +1077,9 @@ spread_points = st.sidebar.number_input(
     key=f"spread_{actif_cible}",
 )
 
+afficher_zones_smc = st.sidebar.checkbox(
+    "Afficher zones OB / FVG / Fib (50-70.5-79%)", value=True
+)
 bloquer_si_ferme = st.sidebar.checkbox(
     "Alerter automatiquement quand le marché est fermé", value=True
 )
@@ -991,11 +1122,61 @@ if col_z2.button("Actualiser"):
   st.rerun()
 
 
+def analyser_journee_1d(symbole: str, offset_repere: float) -> dict:
+  df_1d = charger_donnees(symbole, "1y", "1d", min_lignes=25)
+  if df_1d is None or df_1d.empty:
+    return {
+        "dispo": False,
+        "biais_jour": None,
+        "sens_txt": "Journée non disponible",
+        "structure": "—",
+        "phase": "—",
+        "evenement": "—",
+    }
+
+  df_j = df_1d.copy()
+  if offset_repere != 0.0:
+    for col in ("Open", "High", "Low", "Close"):
+      if col in df_j.columns:
+        df_j[col] = df_j[col] + offset_repere
+
+  prix_j = float(df_j["Close"].iloc[-1])
+  atr_j_s = AverageTrueRange(
+      high=df_j["High"],
+      low=df_j["Low"],
+      close=df_j["Close"],
+      window=min(14, len(df_j)),
+  ).average_true_range()
+  atr_j = (
+      float(atr_j_s.iloc[-1])
+      if pd.notna(atr_j_s.iloc[-1]) and atr_j_s.iloc[-1] > 0
+      else prix_j * 0.02
+  )
+
+  smc_j = analyser_structure_smc(df_j, atr_j, prix_j)
+  biais_j = smc_j["biais_structure"]
+  if biais_j is True:
+    sens_txt = "HAUSSIER (direction probable : vers le haut / BSL)"
+  elif biais_j is False:
+    sens_txt = "BAISSIER (direction probable : vers le bas / SSL)"
+  else:
+    sens_txt = "RANGE / NEUTRE (attendre sortie de bornes)"
+
+  return {
+      "dispo": True,
+      "biais_jour": biais_j,
+      "sens_txt": sens_txt,
+      "structure": smc_j["structure_label"],
+      "phase": smc_j["phase_cycle"],
+      "evenement": smc_j["evenement_smc"],
+  }
+
+
 def calculer_actif_auto(
-    symbole: str, spread_val: float, contexte_txt: str
+    symbole: str, spread_val: float, contexte_txt: str, mode_journee: str
 ) -> dict | None:
   df_graph = charger_donnees(
-      symbole, cfg["periode"], cfg["intervalle"], min_lignes=30
+      symbole, cfg["periode"], cfg["intervalle"], min_lignes=20
   )
   if df_graph is None or df_graph.empty:
     return None
@@ -1015,6 +1196,7 @@ def calculer_actif_auto(
     source_chiffres_txt = cfg["intervalle"]
 
   offset_repere = float(st.session_state.ecarts_reperes.get(symbole, 0.0))
+  journee_info = analyser_journee_1d(symbole, offset_repere)
 
   df_graph_out = df_graph.copy()
   df_calc_out = df_calc.copy()
@@ -1084,6 +1266,23 @@ def calculer_actif_auto(
       verrou_3_bougies,
       simuler_3_3,
   )
+
+  biais_j = journee_info["biais_jour"]
+  aligne_journee = (
+      True if biais_j is None else (bool(biais_j) == bool(hausse_b))
+  )
+
+  if mode_journee.startswith("Option A") and biais_j is not None:
+    if not aligne_journee and not liq["retournement_rapide"] and not trois_validees:
+      hausse_b = bool(biais_j)
+      aligne_journee = True
+
+  if aligne_journee and biais_j is not None:
+    alignement_txt = "ALIGNÉ AVEC LA JOURNÉE (1d)"
+  elif biais_j is None:
+    alignement_txt = "JOURNEÉE EN RANGE / NEUTRE"
+  else:
+    alignement_txt = "À CONTRE-SENS DE LA JOURNÉE (1d — prudence)"
 
   bsl = sorted(liq["bsl"])
   ssl = sorted(liq["ssl"], reverse=True)
@@ -1212,21 +1411,17 @@ def calculer_actif_auto(
       else "À SURVEILLER (CONFIRMATION)"
   )
 
-  gap_info_txt = ""
-  if liq["gaps"]:
-    g0 = liq["gaps"][0]
-    gap_info_txt = (
-        f" | Gap surveillé : {formater_prix(g0['bas'])} -"
-        f" {formater_prix(g0['haut'])}"
-    )
-
   marge_alerte = max(atr_v * 0.30, prix_v * 0.0015)
   base_score = liq["score_hausse"] if hausse_b else liq["score_baisse"]
   ajuste_ctx = 0
   if "favorable" in contexte_txt.lower():
-    ajuste_ctx = 8
+    ajuste_ctx += 8
   elif "défavorable" in contexte_txt.lower() or "fragile" in contexte_txt.lower():
-    ajuste_ctx = -10
+    ajuste_ctx -= 10
+  if aligne_journee and biais_j is not None:
+    ajuste_ctx += 6
+  elif biais_j is not None and not aligne_journee:
+    ajuste_ctx -= 8
 
   if hausse_b:
     invalidation_touchee = prix_v <= stop_v
@@ -1246,27 +1441,27 @@ def calculer_actif_auto(
         ),
     )
     scenario_favori = (
-        f"[{statut_confirmation}] HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)}"
-        f" → TP2 {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} (indice"
-        f" favorable : {proba_fav}%){gap_info_txt}"
+        f"[{statut_confirmation} | {alignement_txt}] HAUSSE (BUY) vers TP1"
+        f" {formater_prix(tp1_v)} → TP2 {formater_prix(tp2_v)} → TP3"
+        f" {formater_prix(tp3_v)} (indice favorable : {proba_fav}%)"
     )
     scenarios = [
         (
-            "Scénario 1 (BUY & VWAP) : vérifier le soutien au-dessus du VWAP"
-            f" ({formater_prix(liq['vwap'])}) et la confirmation d'au moins 2"
-            f" facteurs vers TP1 ({formater_prix(tp1_v)}), puis"
-            f" {note_paliers.lower()} vers TP2 ({formater_prix(tp2_v)}) et TP3"
+            "Scénario 1 (Journée & BUY) : vérifier l'alignement avec la"
+            f" journée ({journee_info['sens_txt']}) et la zone"
+            f" {liq['fib_info']['position_txt']} vers TP1"
+            f" ({formater_prix(tp1_v)}) → TP2 ({formater_prix(tp2_v)}) → TP3"
             f" ({formater_prix(tp3_v)})."
         ),
         (
-            "Scénario 2 (Cassure, Retest & Figure) : ne pas anticiper la sortie"
-            " d'un triangle/compression avant cassure nette + retest"
-            f" au-dessus de BSL1 ({formater_prix(bsl[0])})."
+            "Scénario 2 (BOS / CHoCH & FVG) : surveiller la cassure de"
+            f" structure ({liq['evenement_smc']}), le retest de zone"
+            " Demand/FVG et le rejet/rebond VWAP"
+            f" ({formater_prix(liq['vwap'])})."
         ),
         (
             "Scénario 3 (Invalidation BUY) : passage sous"
-            f" {formater_prix(stop_v)} → scénario BUY annulé, passer en"
-            " SELL / observation."
+            f" {formater_prix(stop_v)} → scénario BUY annulé."
         ),
     ]
   else:
@@ -1287,27 +1482,27 @@ def calculer_actif_auto(
         ),
     )
     scenario_favori = (
-        f"[{statut_confirmation}] BAISSE (SELL) vers TP1 {formater_prix(tp1_v)}"
-        f" → TP2 {formater_prix(tp2_v)} → TP3 {formater_prix(tp3_v)} (indice"
-        f" favorable : {proba_fav}%){gap_info_txt}"
+        f"[{statut_confirmation} | {alignement_txt}] BAISSE (SELL) vers TP1"
+        f" {formater_prix(tp1_v)} → TP2 {formater_prix(tp2_v)} → TP3"
+        f" {formater_prix(tp3_v)} (indice favorable : {proba_fav}%)"
     )
     scenarios = [
         (
-            "Scénario 1 (SELL & VWAP) : rejeter la zone VWAP"
-            f" ({formater_prix(liq['vwap'])}) avec au moins 2 facteurs alignés"
-            f" vers TP1 ({formater_prix(tp1_v)}), puis {note_paliers.lower()}"
-            f" vers TP2 ({formater_prix(tp2_v)}) et TP3"
+            "Scénario 1 (Journée & SELL) : vérifier l'alignement avec la"
+            f" journée ({journee_info['sens_txt']}) et la zone"
+            f" {liq['fib_info']['position_txt']} vers TP1"
+            f" ({formater_prix(tp1_v)}) → TP2 ({formater_prix(tp2_v)}) → TP3"
             f" ({formater_prix(tp3_v)})."
         ),
         (
-            "Scénario 2 (Cassure, Retest & Figure) : surveiller la cassure + le"
-            " retest de ligne de cou / triangle avant d'accélérer sous SSL1"
-            f" ({formater_prix(ssl[0])})."
+            "Scénario 2 (BOS / CHoCH & FVG) : surveiller la cassure de"
+            f" structure ({liq['evenement_smc']}), le retest de zone"
+            " Supply/FVG et le rejet/rebond VWAP"
+            f" ({formater_prix(liq['vwap'])})."
         ),
         (
             "Scénario 3 (Invalidation SELL) : reprise au-dessus de"
-            f" {formater_prix(stop_v)} → scénario SELL annulé, passer en"
-            " BUY / observation."
+            f" {formater_prix(stop_v)} → scénario SELL annulé."
         ),
     ]
 
@@ -1337,6 +1532,8 @@ def calculer_actif_auto(
       "df": df_graph_out,
       "df_calc": df_calc_out,
       "source_chiffres_txt": source_chiffres_txt,
+      "journee_info": journee_info,
+      "alignement_txt": alignement_txt,
       "prix": prix_v,
       "offset_repere": offset_repere,
       "spread_val": spread_val,
@@ -1371,7 +1568,7 @@ def calculer_actif_auto(
 
 def afficher_tableau_de_bord() -> None:
   cible_courante = calculer_actif_auto(
-      actif_cible, float(spread_points), contexte_catalyseur
+      actif_cible, float(spread_points), contexte_catalyseur, mode_lecture_journee
   )
   if cible_courante is None:
     st.error(f"Impossible de charger les bougies pour {actif_cible}.")
@@ -1381,6 +1578,7 @@ def afficher_tableau_de_bord() -> None:
   marche_info = statut_marche_actif(actif_cible, dt_actuel)
   est_ouvert = bool(marche_info["ouvert"])
   p_actif = profil_actif(actif_cible)
+  j_info = cible_courante["journee_info"]
 
   df_cible = cible_courante["df"]
   liq_info = cible_courante["liq"]
@@ -1453,6 +1651,16 @@ def afficher_tableau_de_bord() -> None:
         unsafe_allow_html=True,
     )
 
+  st.markdown(
+      f"""
+      <div class="box-dual">
+        🗓️ <b>Ce que voit la Journée (1d) :</b> {j_info['sens_txt']} — Structure : <b>{j_info['structure']}</b> | Cycle : <b>{j_info['phase']}</b> | Repère : <b>{j_info['evenement']}</b><br/>
+        ⏱️ <b>Ce que tu vois à l'heure ({horizon_choix} / {cible_courante['source_chiffres_txt']}) :</b> <b>{cible_courante['alignement_txt']}</b> — Zone : <b>{liq_info['fib_info']['position_txt']}</b> (Eq 50% : {formater_prix(liq_info['fib_info']['eq_50'])} | 70.5% : {formater_prix(liq_info['fib_info']['fib_705'])})
+      </div>
+      """,
+      unsafe_allow_html=True,
+  )
+
   if cible_courante["invalidation_touchee"]:
     st.markdown(
         f"""
@@ -1504,7 +1712,7 @@ def afficher_tableau_de_bord() -> None:
       f"""
       <div class="box-favori">
         ⭐ <b>Scénario favorisé (le plus probable) :</b> {cible_courante['scenario_favori']}<br/>
-        <span style="font-size:0.85rem;color:#93c5fd;">{p_actif['focus']} | Contexte : {cible_courante['contexte_txt']} | Figure : {liq_info['figure_txt']}</span>
+        <span style="font-size:0.85rem;color:#93c5fd;">{p_actif['focus']} | Mode : {mode_lecture_journee} | Contexte : {cible_courante['contexte_txt']}</span>
       </div>
       """,
       unsafe_allow_html=True,
@@ -1558,14 +1766,32 @@ def afficher_tableau_de_bord() -> None:
       formater_statut_ssl(x, prix_act, liq_info["bas_recent"])
       for x in liq_info["ssl"]
   )
-  if liq_info["gaps"]:
-    gaps_html = " | ".join(
-        f"<span style='color:#fbbf24;'>{g['type']} : {formater_prix(g['bas'])} - {formater_prix(g['haut'])}</span>"
-        for g in liq_info["gaps"]
+
+  ob_parts = []
+  if liq_info["obs"]["demand"]:
+    d_z = liq_info["obs"]["demand"]
+    ob_parts.append(
+        f"<span style='color:#34d399;'>{d_z['label']} :"
+        f" {formater_prix(d_z['bas'])} - {formater_prix(d_z['haut'])}</span>"
+    )
+  if liq_info["obs"]["supply"]:
+    s_z = liq_info["obs"]["supply"]
+    ob_parts.append(
+        f"<span style='color:#f87171;'>{s_z['label']} :"
+        f" {formater_prix(s_z['bas'])} - {formater_prix(s_z['haut'])}</span>"
+    )
+  ob_html = " | ".join(ob_parts) if ob_parts else "Aucun Orderblock marqué"
+
+  if liq_info["fvg_zones"]:
+    fvg_html = " | ".join(
+        f"<span style='color:#fbbf24;'>{g['type']} :"
+        f" {formater_prix(g['bas'])} - {formater_prix(g['haut'])}</span>"
+        for g in liq_info["fvg_zones"]
     )
   else:
-    gaps_html = (
-        "<span style='color:#94a3b8;'>Aucun trou (gap) ouvert notable</span>"
+    fvg_html = (
+        "<span style='color:#94a3b8;'>Aucun FVG / Imbalance ouvert"
+        " notable</span>"
     )
 
   scenarios_html = "<br/>".join(f"• {s}" for s in cible_courante["scenarios"])
@@ -1573,10 +1799,11 @@ def afficher_tableau_de_bord() -> None:
   st.markdown(
       f"""
       <div class="box-liq">
-        💧 <b>Liquidity Map & Trous (Gaps)</b><br/>
-        🔴 <b>BSL (au-dessus) :</b> {bsl_html}<br/>
-        🟢 <b>SSL (en dessous) :</b> {ssl_html}<br/>
-        🕳️ <b>Zones de trou (Gap) :</b> {gaps_html}<br/><br/>
+        💧 <b>Liquidité EQH/EQL, Orderblocks & Imbalance / FVG</b><br/>
+        🔴 <b>BSL / EQH (au-dessus) :</b> {bsl_html}<br/>
+        🟢 <b>SSL / EQL (en dessous) :</b> {ssl_html}<br/>
+        🧱 <b>Supply / Demand (OB) :</b> {ob_html}<br/>
+        🕳️ <b>FVG / Imbalance :</b> {fvg_html}<br/><br/>
         🧭 <b>Scénarios & Conditions de confirmation</b><br/>
         {scenarios_html}
       </div>
@@ -1667,12 +1894,49 @@ def afficher_tableau_de_bord() -> None:
       col=1,
   )
 
-  for g in liq_info["gaps"]:
-    fig.add_hrect(
-        y0=g["bas"],
-        y1=g["haut"],
-        fillcolor="rgba(251, 191, 36, 0.14)",
-        line=dict(color="rgba(251, 191, 36, 0.55)", width=1, dash="dot"),
+  if afficher_zones_smc:
+    for g in liq_info["fvg_zones"]:
+      fig.add_hrect(
+          y0=g["bas"],
+          y1=g["haut"],
+          fillcolor="rgba(251, 191, 36, 0.14)",
+          line=dict(color="rgba(251, 191, 36, 0.55)", width=1, dash="dot"),
+          row=1,
+          col=1,
+      )
+    if liq_info["obs"]["demand"]:
+      d_z = liq_info["obs"]["demand"]
+      fig.add_hrect(
+          y0=d_z["bas"],
+          y1=d_z["haut"],
+          fillcolor="rgba(16, 185, 129, 0.12)",
+          line=dict(color="rgba(16, 185, 129, 0.45)", width=1),
+          row=1,
+          col=1,
+      )
+    if liq_info["obs"]["supply"]:
+      s_z = liq_info["obs"]["supply"]
+      fig.add_hrect(
+          y0=s_z["bas"],
+          y1=s_z["haut"],
+          fillcolor="rgba(239, 68, 68, 0.12)",
+          line=dict(color="rgba(239, 68, 68, 0.45)", width=1),
+          row=1,
+          col=1,
+      )
+    fig.add_hline(
+        y=liq_info["fib_info"]["eq_50"],
+        line_dash="dashdot",
+        line_width=1.1,
+        line_color="rgba(148, 163, 184, 0.55)",
+        row=1,
+        col=1,
+    )
+    fig.add_hline(
+        y=liq_info["fib_info"]["fib_705"],
+        line_dash="dot",
+        line_width=1.1,
+        line_color="rgba(96, 165, 250, 0.55)",
         row=1,
         col=1,
     )
