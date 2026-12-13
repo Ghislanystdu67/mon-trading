@@ -15,7 +15,7 @@ import yfinance as yf
 PARIS_TZ = ZoneInfo("Europe/Paris")
 
 st.set_page_config(
-    page_title="Trading Live H24 — Or, BTC, Brent & Paliers",
+    page_title="Trading Live H24 — BTC, Or & Pétrole",
     page_icon="📊",
     layout="wide",
 )
@@ -210,7 +210,34 @@ def categorie_actif(symbole: str) -> str:
     return "or"
   if sym in {"BZ=F", "CL=F", "BRENT", "OIL"}:
     return "petrole"
-  return "actions"
+  return "crypto"
+
+
+def profil_actif(symbole: str) -> dict:
+  cat = categorie_actif(symbole)
+  if cat == "crypto":
+    return {
+        "nom": "Bitcoin (BTC)",
+        "focus": (
+            "BTC : filtrer les faux départs en compression/triangle, exiger"
+            " cassure nette + confirmation momentum/VWAP."
+        ),
+    }
+  if cat == "or":
+    return {
+        "nom": "Or (GC=F)",
+        "focus": (
+            "Or : surveiller rejets/rebonds VWAP, liquidité BSL/SSL, gaps et"
+            " réactions macro/taux."
+        ),
+    }
+  return {
+      "nom": "Pétrole Brent (BZ=F)",
+      "focus": (
+          "Pétrole : gérer les impulsions, rejets VWAP et gaps avec prudence"
+          " tant que la cassure n'est pas validée."
+      ),
+  }
 
 
 def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
@@ -222,7 +249,7 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
     if time(0, 0) <= heure_t < time(4, 0):
       return {
           "ouvert": True,
-          "label": "PRÉ-OUVERTURE CRYPTO (00:00 - 04:00)",
+          "label": "PRÉ-OUVERTURE BTC / CRYPTO (00:00 - 04:00)",
           "detail": (
               "Pré-ouverture 00:00 - 04:00 puis négociation standard 04:00 -"
               " 00:00 (attention aux coupures/transitions vers 00:00)."
@@ -230,54 +257,29 @@ def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
       }
     return {
         "ouvert": True,
-        "label": "NÉGOCIATION STANDARD CRYPTO (04:00 - 00:00)",
+        "label": "NÉGOCIATION STANDARD BTC / CRYPTO (04:00 - 00:00)",
         "detail": (
             "Séance standard 04:00 - 00:00 (pré-ouverture 00:00 - 04:00 ;"
             " vérification/coupure possible autour de 00:00)."
         ),
     }
 
-  if cat in {"or", "petrole"}:
-    if jour in (5, 6):
-      return {
-          "ouvert": False,
-          "label": "FERMÉ (Week-end — Marché coupé)",
-          "detail": "Matières premières / Or / Pétrole fermés le week-end.",
-      }
-    if time(23, 0) <= heure_t or heure_t < time(0, 0):
-      return {
-          "ouvert": False,
-          "label": "FERMÉ / PAUSE QUOTIDIENNE (23:00 - 00:00)",
-          "detail": "Coupure journalière du marché (heure de Paris).",
-      }
-    return {
-        "ouvert": True,
-        "label": "OUVERT (Flux actif en semaine)",
-        "detail": "Séance ouverte (coupure quotidienne 23:00 - 00:00, fermé week-end).",
-    }
-
   if jour in (5, 6):
     return {
         "ouvert": False,
-        "label": "FERMÉ (Week-end — Bourse fermée)",
-        "detail": (
-            "Bourse fermée le week-end. Ouverture lun–ven 15:30 - 22:00"
-            " (Europe/Paris)."
-        ),
+        "label": f"FERMÉ (Week-end — {profil_actif(symbole)['nom']} coupé)",
+        "detail": "Or et pétrole fermés le week-end (Europe/Paris).",
     }
-  if not (time(15, 30) <= heure_t <= time(22, 0)):
+  if time(23, 0) <= heure_t or heure_t < time(0, 0):
     return {
         "ouvert": False,
-        "label": "FERMÉ (Hors séance 15:30 - 22:00)",
-        "detail": (
-            "Séance boursière fermée actuellement (horaires indicatifs 15:30 -"
-            " 22:00, Europe/Paris)."
-        ),
+        "label": "FERMÉ / PAUSE QUOTIDIENNE (23:00 - 00:00)",
+        "detail": "Coupure journalière du marché (heure de Paris).",
     }
   return {
       "ouvert": True,
-      "label": "OUVERT (Séance 15:30 - 22:00)",
-      "detail": "Séance boursière ouverte (Europe/Paris).",
+      "label": "OUVERT (Flux actif en semaine)",
+      "detail": "Séance ouverte (coupure quotidienne 23:00 - 00:00, fermé week-end).",
   }
 
 
@@ -315,7 +317,7 @@ def charger_donnees_brutes(
     return pd.DataFrame()
   if isinstance(df_tmp.columns, pd.MultiIndex):
     df_tmp.columns = df_tmp.columns.get_level_values(0)
-  df_tmp = df_tmp.dropna().copy()
+  df_tmp = df_tmp.dropna(subset=["Open", "High", "Low", "Close"]).copy()
   if df_tmp.empty:
     return pd.DataFrame()
   idx = pd.to_datetime(df_tmp.index)
@@ -336,6 +338,177 @@ def charger_donnees(
     st.session_state.dernier_df_valide[cle_cache] = df_fresh
     return df_fresh
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
+
+
+def analyser_anatomie_bougies(df: pd.DataFrame) -> dict:
+  if df is None or len(df) < 3:
+    return {
+        "lecture_bougie": "Lecture neutre",
+        "biais_bougie": 0,
+        "ratio_corps_pct": 0.0,
+    }
+
+  idx_ref = -2 if len(df) >= 4 else -1
+  o_v = float(df["Open"].iloc[idx_ref])
+  h_v = float(df["High"].iloc[idx_ref])
+  l_v = float(df["Low"].iloc[idx_ref])
+  c_v = float(df["Close"].iloc[idx_ref])
+
+  amplitude = max(h_v - l_v, 1e-9)
+  corps = abs(c_v - o_v)
+  meche_haut = max(0.0, h_v - max(o_v, c_v))
+  meche_bas = max(0.0, min(o_v, c_v) - l_v)
+
+  ratio_corps_pct = min(100.0, (corps / amplitude) * 100.0)
+  ratio_meche_bas = meche_bas / amplitude
+  ratio_meche_haut = meche_haut / amplitude
+
+  if corps < amplitude * 0.20 and max(ratio_meche_bas, ratio_meche_haut) > 0.40:
+    if ratio_meche_bas > ratio_meche_haut:
+      return {
+          "lecture_bougie": (
+              f"Rejet bas marqué ({ratio_corps_pct:.0f}% corps / longue mèche"
+              " basse → acheteurs actifs)"
+          ),
+          "biais_bougie": 1,
+          "ratio_corps_pct": ratio_corps_pct,
+      }
+    return {
+        "lecture_bougie": (
+            f"Rejet haut marqué ({ratio_corps_pct:.0f}% corps / longue mèche"
+            " haute → vendeurs actifs)"
+        ),
+        "biais_bougie": -1,
+        "ratio_corps_pct": ratio_corps_pct,
+    }
+
+  if c_v >= o_v and ratio_corps_pct >= 60.0:
+    return {
+        "lecture_bougie": (
+            f"Bougie haussière franche ({ratio_corps_pct:.0f}% corps →"
+            " domination acheteurs)"
+        ),
+        "biais_bougie": 2,
+        "ratio_corps_pct": ratio_corps_pct,
+    }
+  if c_v < o_v and ratio_corps_pct >= 60.0:
+    return {
+        "lecture_bougie": (
+            f"Bougie baissière franche ({ratio_corps_pct:.0f}% corps →"
+            " domination vendeurs)"
+        ),
+        "biais_bougie": -2,
+        "ratio_corps_pct": ratio_corps_pct,
+    }
+
+  return {
+      "lecture_bougie": (
+          f"Bougie mixte / indécision ({ratio_corps_pct:.0f}% corps, mèches"
+          " équilibrées)"
+      ),
+      "biais_bougie": 0,
+      "ratio_corps_pct": ratio_corps_pct,
+  }
+
+
+def calculer_vwap_serie(df: pd.DataFrame, fenetre: int = 24) -> pd.Series:
+  tp = (df["High"] + df["Low"] + df["Close"]) / 3.0
+  if "Volume" in df.columns:
+    vol = pd.to_numeric(df["Volume"], errors="coerce").fillna(0.0)
+    if float(vol.tail(fenetre).sum()) > 0:
+      pv_cum = (tp * vol).rolling(window=min(fenetre, len(df)), min_periods=1).sum()
+      v_cum = (
+          vol.rolling(window=min(fenetre, len(df)), min_periods=1)
+          .sum()
+          .replace(0, np.nan)
+      )
+      return (pv_cum / v_cum).bfill().ffill()
+  return tp.rolling(window=min(fenetre, len(df)), min_periods=1).mean()
+
+
+def detecter_rejets_vwap(
+    df: pd.DataFrame, vwap_series: pd.Series, atr_v: float
+) -> dict:
+  if len(df) < 8:
+    return {"rejets_haut": 0, "rejets_bas": 0, "note_vwap": "VWAP neutre"}
+
+  highs = df["High"].to_numpy(dtype=float)[-18:]
+  lows = df["Low"].to_numpy(dtype=float)[-18:]
+  closes = df["Close"].to_numpy(dtype=float)[-18:]
+  vwaps = vwap_series.to_numpy(dtype=float)[-18:]
+
+  tol = max(atr_v * 0.28, float(closes[-1]) * 0.0012)
+  rejets_haut = 0
+  rejets_bas = 0
+
+  for i in range(1, len(closes)):
+    if highs[i] >= vwaps[i] - tol and closes[i] < vwaps[i] - tol * 0.15:
+      rejets_haut += 1
+    if lows[i] <= vwaps[i] + tol and closes[i] > vwaps[i] + tol * 0.15:
+      rejets_bas += 1
+
+  if rejets_haut >= 2:
+    note_vwap = f"{rejets_haut} rejets sous VWAP → pression vendeuse active"
+  elif rejets_bas >= 2:
+    note_vwap = f"{rejets_bas} rebonds sur VWAP → soutien acheteur actif"
+  else:
+    note_vwap = "Surveillance VWAP (pas de répétition nette)"
+
+  return {
+      "rejets_haut": rejets_haut,
+      "rejets_bas": rejets_bas,
+      "note_vwap": note_vwap,
+  }
+
+
+def detecter_figure_structurelle(
+    df: pd.DataFrame, pics_idx: list[int], creux_idx: list[int], atr_v: float
+) -> dict:
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+  prix_act = float(closes[-1])
+
+  figure_txt = "Aucune figure géométrique marquée"
+  biais_figure = None
+
+  if len(pics_idx) >= 3 and len(creux_idx) >= 2:
+    p1, p2, p3 = [float(highs[i]) for i in pics_idx[-3:]]
+    c1, c2 = [float(lows[i]) for i in creux_idx[-2:]]
+    neckline = min(c1, c2)
+    if p2 > p1 * 1.0015 and p2 > p3 * 1.0015:
+      if prix_act < neckline:
+        figure_txt = (
+            f"Tête-épaules cassée sous ligne de cou ({formater_prix(neckline)})"
+            " → retest / baisse surveillée"
+        )
+        biais_figure = False
+      else:
+        figure_txt = (
+            "Structure tête-épaules en formation (ligne de cou"
+            f" {formater_prix(neckline)})"
+        )
+
+  if len(pics_idx) >= 2 and len(creux_idx) >= 2:
+    recent_h = [float(highs[i]) for i in pics_idx[-2:]]
+    recent_l = [float(lows[i]) for i in creux_idx[-2:]]
+    amplitude_act = float(np.max(highs[-5:]) - np.min(lows[-5:]))
+    amplitude_prec = float(np.max(highs[-15:-5]) - np.min(lows[-15:-5]))
+    proche_sommet = amplitude_act < max(amplitude_prec * 0.55, atr_v * 0.9)
+
+    if recent_h[1] < recent_h[0] and recent_l[1] > recent_l[0]:
+      if proche_sommet:
+        figure_txt = (
+            "Triangle symétrique proche du sommet (apex) → risque de cassure"
+            " franche (attendre sortie)"
+        )
+      else:
+        figure_txt = (
+            "Compression en triangle symétrique → attendre cassure nette"
+            " avant d'anticiper"
+        )
+
+  return {"figure_txt": figure_txt, "biais_figure": biais_figure}
 
 
 def detecter_gaps_bougies(
@@ -520,6 +693,11 @@ def calculer_liquidite_et_structure(
     ssl_3.append(max(0.0001, last_s - pas_base * (0.75 + 0.45 * len(ssl_3))))
 
   gaps = detecter_gaps_bougies(df, prix_act, atr_v, max_gaps=3)
+  vwap_serie = calculer_vwap_serie(df, fenetre=24)
+  vwap_act = float(vwap_serie.iloc[-1])
+  vwap_info = detecter_rejets_vwap(df, vwap_serie, atr_v)
+  fig_info = detecter_figure_structurelle(df, pics_idx, creux_idx, atr_v)
+  anat_info = analyser_anatomie_bougies(df)
 
   derniers_closes = closes[-4:] if n >= 4 else closes
   derniers_opens = opens[-4:] if n >= 4 else opens
@@ -529,9 +707,17 @@ def calculer_liquidite_et_structure(
   dernier_haut_3 = float(np.max(highs[-4:-1])) if n >= 4 else float(highs[-1])
   dernier_bas_3 = float(np.min(lows[-4:-1])) if n >= 4 else float(lows[-1])
 
+  haut_zone_6 = float(np.max(highs[-7:-1])) if n >= 7 else dernier_haut_3
+  bas_zone_6 = float(np.min(lows[-7:-1])) if n >= 7 else dernier_bas_3
+  compression_active = bool((haut_zone_6 - bas_zone_6) < atr_v * 1.45)
+
   seuil_bascule = max(atr_v * 0.22, prix_act * 0.0008)
-  cassure_hausse = float(closes[-1]) > dernier_haut_3 + seuil_bascule and pente_3 > 0
-  cassure_baisse = float(closes[-1]) < dernier_bas_3 - seuil_bascule and pente_3 < 0
+  cassure_hausse = (
+      float(closes[-1]) > dernier_haut_3 + seuil_bascule and pente_3 > 0
+  )
+  cassure_baisse = (
+      float(closes[-1]) < dernier_bas_3 - seuil_bascule and pente_3 < 0
+  )
 
   ema_court = float(
       EMAIndicator(close=df["Close"], window=9).ema_indicator().iloc[-1]
@@ -570,6 +756,10 @@ def calculer_liquidite_et_structure(
     score_hausse += 1
   if rsi_act >= 50:
     score_hausse += 1
+  if vwap_info["rejets_bas"] >= 2 and prix_act >= vwap_act:
+    score_hausse += 1
+  if anat_info["biais_bougie"] > 0:
+    score_hausse += 1
 
   score_baisse = 0
   if pente_3 < -seuil_bascule:
@@ -582,6 +772,10 @@ def calculer_liquidite_et_structure(
     score_baisse += 1
   if rsi_act <= 50:
     score_baisse += 1
+  if vwap_info["rejets_haut"] >= 2 and prix_act <= vwap_act:
+    score_baisse += 1
+  if anat_info["biais_bougie"] < 0:
+    score_baisse += 1
 
   corps_moyen_3 = (
       float(np.mean(np.abs(closes[-4:-1] - opens[-4:-1])))
@@ -592,10 +786,20 @@ def calculer_liquidite_et_structure(
 
   if cassure_baisse or (pente_3 < -seuil_bascule and bougies_vertes_4 <= 1):
     sens_brut = False
-    structure_txt = "Poussée baissière confirmée sur les bougies → vers SSL / TP"
+    structure_txt = "Cassure / poussée baissière confirmée → vers SSL / TP"
   elif cassure_hausse or (pente_3 > seuil_bascule and bougies_vertes_4 >= 3):
     sens_brut = True
-    structure_txt = "Poussée haussière confirmée sur les bougies → vers BSL / TP"
+    structure_txt = "Cassure / poussée haussière confirmée → vers BSL / TP"
+  elif compression_active and not cassure_hausse and not cassure_baisse:
+    sens_brut = (
+        sens_precedent
+        if sens_precedent is not None
+        else bool(score_hausse >= score_baisse)
+    )
+    structure_txt = (
+        "Zone resserrée (triangle/biseau) : attendre sortie nette + retest"
+        " avant d'anticiper"
+    )
   elif (
       sens_precedent is not None
       and not retournement_rapide
@@ -625,8 +829,15 @@ def calculer_liquidite_et_structure(
       "bsl": bsl_3,
       "ssl": ssl_3,
       "gaps": gaps,
+      "vwap": vwap_act,
+      "vwap_serie": vwap_serie,
+      "vwap_info": vwap_info,
+      "figure_txt": fig_info["figure_txt"],
+      "biais_figure": fig_info["biais_figure"],
+      "lecture_bougie": anat_info["lecture_bougie"],
       "sens_brut": sens_brut,
       "retournement_rapide": retournement_rapide,
+      "compression_active": compression_active,
       "score_hausse": score_hausse,
       "score_baisse": score_baisse,
       "ema_21": ema_court,
@@ -650,15 +861,15 @@ config_chiffres_rapides = {
     "5m (vérifié)": {"periode": "5d", "intervalle": "5m"},
 }
 
-st.sidebar.header("1. Actifs en live")
+st.sidebar.header("1. BTC, Or & Pétrole")
 liste_brute = st.sidebar.text_area(
-    "Liste (séparés par virgule)",
-    value="GC=F, BTC-USD, BZ=F, SOL-USD, SPY, QQQ",
-    height=72,
+    "Actifs suivis (BTC, Or, Pétrole)",
+    value="BTC-USD, GC=F, BZ=F",
+    height=68,
 )
 tickers = [t.strip().upper() for t in liste_brute.split(",") if t.strip()]
 if not tickers:
-  tickers = ["GC=F", "BTC-USD", "BZ=F"]
+  tickers = ["BTC-USD", "GC=F", "BZ=F"]
 
 actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
 
@@ -675,6 +886,17 @@ chiffres_choix = st.sidebar.selectbox(
     index=0,
 )
 cfg_rapide = config_chiffres_rapides[chiffres_choix]
+
+contexte_catalyseur = st.sidebar.selectbox(
+    "Contexte marché (BTC / Or / Pétrole)",
+    options=[
+        "Neutre (lecture graphique pure)",
+        "Impulsion / catalyseur favorable",
+        "Pression / catalyseur défavorable",
+        "Compression / figure fragile (prudence)",
+    ],
+    index=0,
+)
 
 df_rapide_apercu = charger_donnees(
     actif_cible, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=20
@@ -769,7 +991,9 @@ if col_z2.button("Actualiser"):
   st.rerun()
 
 
-def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
+def calculer_actif_auto(
+    symbole: str, spread_val: float, contexte_txt: str
+) -> dict | None:
   df_graph = charger_donnees(
       symbole, cfg["periode"], cfg["intervalle"], min_lignes=30
   )
@@ -811,6 +1035,7 @@ def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
   df_graph_out["RSI_14"] = RSIIndicator(
       close=close_g, window=min(14, len(df_graph_out))
   ).rsi()
+  df_graph_out["VWAP"] = calculer_vwap_serie(df_graph_out, fenetre=24)
 
   close_s = df_calc_out["Close"]
   high_s = df_calc_out["High"]
@@ -974,34 +1199,51 @@ def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
       "direction": direction_txt,
   }
 
+  deux_facteurs_ok = (
+      (hausse_b and liq["score_hausse"] >= 4)
+      or ((not hausse_b) and liq["score_baisse"] >= 4)
+  ) and (not liq["compression_active"])
   signal_confirme = bool(
-      trois_validees
-      or liq["retournement_rapide"]
-      or (
-          (hausse_b and liq["score_hausse"] >= 5)
-          or ((not hausse_b) and liq["score_baisse"] >= 5)
-      )
+      trois_validees or liq["retournement_rapide"] or deux_facteurs_ok
   )
   statut_confirmation = (
-      "SIGNAL CONFIRMÉ" if signal_confirme else "À SURVEILLER (CONFIRMATION)"
+      "SIGNAL CONFIRMÉ (2+ FACTEURS)"
+      if signal_confirme
+      else "À SURVEILLER (CONFIRMATION)"
   )
 
   gap_info_txt = ""
   if liq["gaps"]:
     g0 = liq["gaps"][0]
     gap_info_txt = (
-        f" | Gap surveillé : {formater_prix(g0['bas'])} - {formater_prix(g0['haut'])}"
+        f" | Gap surveillé : {formater_prix(g0['bas'])} -"
+        f" {formater_prix(g0['haut'])}"
     )
 
   marge_alerte = max(atr_v * 0.30, prix_v * 0.0015)
+  base_score = liq["score_hausse"] if hausse_b else liq["score_baisse"]
+  ajuste_ctx = 0
+  if "favorable" in contexte_txt.lower():
+    ajuste_ctx = 8
+  elif "défavorable" in contexte_txt.lower() or "fragile" in contexte_txt.lower():
+    ajuste_ctx = -10
+
   if hausse_b:
     invalidation_touchee = prix_v <= stop_v
     invalidation_proche = (not invalidation_touchee) and (
         prix_v <= stop_v + marge_alerte
+        or "fragile" in contexte_txt.lower()
+        or "défavorable" in contexte_txt.lower()
     )
     proba_fav = min(
         92,
-        max(55, 52 + liq["score_hausse"] * 4 + (8 if trois_validees else 0)),
+        max(
+            45,
+            52
+            + base_score * 4
+            + (8 if trois_validees else 0)
+            + ajuste_ctx,
+        ),
     )
     scenario_favori = (
         f"[{statut_confirmation}] HAUSSE (BUY) vers TP1 {formater_prix(tp1_v)}"
@@ -1010,14 +1252,16 @@ def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
     )
     scenarios = [
         (
-            "Scénario 1 (BUY) : sweep/réintégration SSL ou poussée vers TP1"
-            f" ({formater_prix(tp1_v)}), puis {note_paliers.lower()} vers TP2"
-            f" ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)})."
+            "Scénario 1 (BUY & VWAP) : vérifier le soutien au-dessus du VWAP"
+            f" ({formater_prix(liq['vwap'])}) et la confirmation d'au moins 2"
+            f" facteurs vers TP1 ({formater_prix(tp1_v)}), puis"
+            f" {note_paliers.lower()} vers TP2 ({formater_prix(tp2_v)}) et TP3"
+            f" ({formater_prix(tp3_v)})."
         ),
         (
-            "Scénario 2 (Gap & BSL) : surveillance d'un comblement de trou"
-            " (gap) ou cassure nette au-dessus de BSL1"
-            f" ({formater_prix(bsl[0])})."
+            "Scénario 2 (Cassure, Retest & Figure) : ne pas anticiper la sortie"
+            " d'un triangle/compression avant cassure nette + retest"
+            f" au-dessus de BSL1 ({formater_prix(bsl[0])})."
         ),
         (
             "Scénario 3 (Invalidation BUY) : passage sous"
@@ -1029,10 +1273,18 @@ def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
     invalidation_touchee = prix_v >= stop_v
     invalidation_proche = (not invalidation_touchee) and (
         prix_v >= stop_v - marge_alerte
+        or "fragile" in contexte_txt.lower()
+        or "défavorable" in contexte_txt.lower()
     )
     proba_fav = min(
         92,
-        max(55, 52 + liq["score_baisse"] * 4 + (8 if trois_validees else 0)),
+        max(
+            45,
+            52
+            + base_score * 4
+            + (8 if trois_validees else 0)
+            + ajuste_ctx,
+        ),
     )
     scenario_favori = (
         f"[{statut_confirmation}] BAISSE (SELL) vers TP1 {formater_prix(tp1_v)}"
@@ -1041,13 +1293,15 @@ def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
     )
     scenarios = [
         (
-            "Scénario 1 (SELL) : sweep BSL / rejet de zone vers TP1"
-            f" ({formater_prix(tp1_v)}), puis {note_paliers.lower()} vers TP2"
-            f" ({formater_prix(tp2_v)}) et TP3 ({formater_prix(tp3_v)})."
+            "Scénario 1 (SELL & VWAP) : rejeter la zone VWAP"
+            f" ({formater_prix(liq['vwap'])}) avec au moins 2 facteurs alignés"
+            f" vers TP1 ({formater_prix(tp1_v)}), puis {note_paliers.lower()}"
+            f" vers TP2 ({formater_prix(tp2_v)}) et TP3"
+            f" ({formater_prix(tp3_v)})."
         ),
         (
-            "Scénario 2 (Gap & SSL) : surveillance d'un comblement de trou"
-            " (gap) ou cassure nette sous SSL1"
+            "Scénario 2 (Cassure, Retest & Figure) : surveiller la cassure + le"
+            " retest de ligne de cou / triangle avant d'accélérer sous SSL1"
             f" ({formater_prix(ssl[0])})."
         ),
         (
@@ -1064,8 +1318,8 @@ def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
     )
   elif invalidation_proche:
     invalidation_txt = (
-        "PRUDENCE — NE PAS ACHETER / NE PAS ENTRER TOUT DE SUITE : le prix"
-        f" approche de l'invalidation ({formater_prix(stop_v)})."
+        "PRUDENCE — NE PAS ENTRER TOUT DE SUITE : zone fragile ou proche de"
+        f" l'invalidation ({formater_prix(stop_v)})."
     )
   else:
     invalidation_txt = (
@@ -1086,6 +1340,7 @@ def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
       "prix": prix_v,
       "offset_repere": offset_repere,
       "spread_val": spread_val,
+      "contexte_txt": contexte_txt,
       "heure_bougie": pd.Timestamp(df_calc_out.index[-1]).strftime("%d/%m %H:%M"),
       "entree": entree_v,
       "tp1": tp1_v,
@@ -1115,7 +1370,9 @@ def calculer_actif_auto(symbole: str, spread_val: float) -> dict | None:
 
 
 def afficher_tableau_de_bord() -> None:
-  cible_courante = calculer_actif_auto(actif_cible, float(spread_points))
+  cible_courante = calculer_actif_auto(
+      actif_cible, float(spread_points), contexte_catalyseur
+  )
   if cible_courante is None:
     st.error(f"Impossible de charger les bougies pour {actif_cible}.")
     st.stop()
@@ -1123,6 +1380,7 @@ def afficher_tableau_de_bord() -> None:
   dt_actuel = maintenant_paris()
   marche_info = statut_marche_actif(actif_cible, dt_actuel)
   est_ouvert = bool(marche_info["ouvert"])
+  p_actif = profil_actif(actif_cible)
 
   df_cible = cible_courante["df"]
   liq_info = cible_courante["liq"]
@@ -1166,7 +1424,7 @@ def afficher_tableau_de_bord() -> None:
   )
 
   st.markdown(
-      f"### 📊 {actif_cible} — {formater_prix(prix_act)} "
+      f"### 📊 {p_actif['nom']} ({actif_cible}) — {formater_prix(prix_act)} "
       f"<span style='font-size:0.85rem;color:#94a3b8;'>"
       f"(Chiffres: {cible_courante['source_chiffres_txt']} @"
       f" {cible_courante['heure_bougie']}{repere_badge}{spread_badge})</span> "
@@ -1245,7 +1503,8 @@ def afficher_tableau_de_bord() -> None:
   st.markdown(
       f"""
       <div class="box-favori">
-        ⭐ <b>Scénario favorisé (le plus probable) :</b> {cible_courante['scenario_favori']}
+        ⭐ <b>Scénario favorisé (le plus probable) :</b> {cible_courante['scenario_favori']}<br/>
+        <span style="font-size:0.85rem;color:#93c5fd;">{p_actif['focus']} | Contexte : {cible_courante['contexte_txt']} | Figure : {liq_info['figure_txt']}</span>
       </div>
       """,
       unsafe_allow_html=True,
@@ -1282,6 +1541,8 @@ def afficher_tableau_de_bord() -> None:
           <div class="chip">🎯 <b>TP1 (1re clôture) :</b> {formater_prix(tp1_auto)}</div>
           <div class="chip">🔁 <b>TP2 (relance si TP1 ok) :</b> {formater_prix(tp2_auto)}</div>
           <div class="chip">⚡ <b>TP3 (fin de cycle) :</b> {formater_prix(tp3_auto)}</div>
+          <div class="chip">🕯️ <b>Bougie :</b> {liq_info['lecture_bougie']}</div>
+          <div class="chip">⚖️ <b>VWAP :</b> {formater_prix(liq_info['vwap'])} ({liq_info['vwap_info']['note_vwap']})</div>
           <div class="chip">📈 <b>RSI (14) :</b> {zone_rsi_texte}</div>
         </div>
       </div>
@@ -1391,6 +1652,16 @@ def afficher_tableau_de_bord() -> None:
           y=df_cible["EMA_50"],
           name="EMA 21",
           line=dict(width=1.5, color="#f59e0b"),
+      ),
+      row=1,
+      col=1,
+  )
+  fig.add_trace(
+      go.Scatter(
+          x=df_cible.index,
+          y=df_cible["VWAP"],
+          name="VWAP",
+          line=dict(width=1.8, color="#22d3ee", dash="longdash"),
       ),
       row=1,
       col=1,
