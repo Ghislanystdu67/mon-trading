@@ -200,6 +200,8 @@ if "zoom_pause_active" not in st.session_state:
   st.session_state.zoom_pause_active = False
 if "ecarts_reperes" not in st.session_state:
   st.session_state.ecarts_reperes = {}
+if "dernier_calcul_actif" not in st.session_state:
+  st.session_state.dernier_calcul_actif = {}
 
 
 def maintenant_paris() -> datetime:
@@ -311,7 +313,7 @@ def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 20) -> bool:
   return True
 
 
-@st.cache_data(ttl=1.5)
+@st.cache_data(ttl=2.0)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str
 ) -> pd.DataFrame:
@@ -523,14 +525,20 @@ def detecter_orderblocks(
 
   for i in range(len(df) - 3, max(1, len(df) - 55), -1):
     if demand is None and closes[i] < opens[i]:
-      if float(np.max(highs[i + 1 : min(len(df), i + 4)])) - lows[i] >= seuil_impulsion:
+      if (
+          float(np.max(highs[i + 1 : min(len(df), i + 4)])) - lows[i]
+          >= seuil_impulsion
+      ):
         demand = {
             "bas": float(lows[i]),
             "haut": float(max(opens[i], highs[i])),
             "label": "Orderblock haussier (Demand)",
         }
     if supply is None and closes[i] > opens[i]:
-      if highs[i] - float(np.min(lows[i + 1 : min(len(df), i + 4)])) >= seuil_impulsion:
+      if (
+          highs[i] - float(np.min(lows[i + 1 : min(len(df), i + 4)]))
+          >= seuil_impulsion
+      ):
         supply = {
             "bas": float(min(opens[i], lows[i])),
             "haut": float(highs[i]),
@@ -542,9 +550,7 @@ def detecter_orderblocks(
   return {"demand": demand, "supply": supply}
 
 
-def calculer_zone_fib_equilibre(
-    df: pd.DataFrame, prix_act: float
-) -> dict:
+def calculer_zone_fib_equilibre(df: pd.DataFrame, prix_act: float) -> dict:
   if df is None or len(df) < 10:
     return {
         "swing_low": prix_act * 0.98,
@@ -936,9 +942,7 @@ def calculer_liquidite_et_structure(
     )
   else:
     sens_brut = bool(score_hausse >= score_baisse)
-    structure_txt = (
-        f"{smc['structure_label']} | {smc['evenement_smc']}"
-    )
+    structure_txt = f"{smc['structure_label']} | {smc['evenement_smc']}"
 
   return {
       "bsl": bsl_3,
@@ -1060,12 +1064,14 @@ if col_r1.button("Caler repère"):
     st.session_state.plans_actifs.pop(
         f"{actif_cible}|{cfg_rapide['intervalle']}", None
     )
+    st.session_state.dernier_calcul_actif.pop(actif_cible, None)
     st.rerun()
 if col_r2.button("Reset repère"):
   st.session_state.ecarts_reperes.pop(actif_cible, None)
   st.session_state.plans_actifs.pop(
       f"{actif_cible}|{cfg_rapide['intervalle']}", None
   )
+  st.session_state.dernier_calcul_actif.pop(actif_cible, None)
   st.rerun()
 
 spread_points = st.sidebar.number_input(
@@ -1103,22 +1109,23 @@ risque_pct = st.sidebar.slider(
 
 st.sidebar.header("3. Flux direct & Zoom")
 vitesse_sec = st.sidebar.selectbox(
-    "Mise à jour automatique",
+    "Vitesse des chiffres (direct)",
     options=[2.0, 5.0, 10.0, 0.0],
     format_func=lambda x: (
         "Pause manuelle (zoom libre)"
         if x == 0.0
-        else f"Direct auto : toutes les {x:g} sec"
+        else f"Chiffres direct : toutes les {x:g} sec"
     ),
     index=0,
 )
 
 col_z1, col_z2 = st.sidebar.columns(2)
-if col_z1.button("🔍 Zoom / Pause"):
+if col_z1.button("🔍 Figer graphique"):
   st.session_state.zoom_pause_active = not st.session_state.zoom_pause_active
   st.rerun()
 if col_z2.button("Actualiser"):
   st.cache_data.clear()
+  st.session_state.dernier_calcul_actif.clear()
   st.rerun()
 
 
@@ -1273,7 +1280,11 @@ def calculer_actif_auto(
   )
 
   if mode_journee.startswith("Option A") and biais_j is not None:
-    if not aligne_journee and not liq["retournement_rapide"] and not trois_validees:
+    if (
+        not aligne_journee
+        and not liq["retournement_rapide"]
+        and not trois_validees
+    ):
       hausse_b = bool(biais_j)
       aligne_journee = True
 
@@ -1566,13 +1577,17 @@ def calculer_actif_auto(
   }
 
 
-def afficher_tableau_de_bord() -> None:
+def afficher_chiffres_live() -> dict:
   cible_courante = calculer_actif_auto(
       actif_cible, float(spread_points), contexte_catalyseur, mode_lecture_journee
   )
   if cible_courante is None:
+    cible_courante = st.session_state.dernier_calcul_actif.get(actif_cible)
+  if cible_courante is None:
     st.error(f"Impossible de charger les bougies pour {actif_cible}.")
     st.stop()
+
+  st.session_state.dernier_calcul_actif[actif_cible] = cible_courante
 
   dt_actuel = maintenant_paris()
   marche_info = statut_marche_actif(actif_cible, dt_actuel)
@@ -1580,7 +1595,6 @@ def afficher_tableau_de_bord() -> None:
   p_actif = profil_actif(actif_cible)
   j_info = cible_courante["journee_info"]
 
-  df_cible = cible_courante["df"]
   liq_info = cible_courante["liq"]
   est_hausse = bool(cible_courante["est_hausse"])
   direction_aff = cible_courante["direction"]
@@ -1598,10 +1612,10 @@ def afficher_tableau_de_bord() -> None:
   offset_act = cible_courante["offset_repere"]
 
   etat_flux_txt = (
-      "ZOOM / PAUSE ACTIF"
+      "GRAPHIQUE FIGÉ (ZOOM LIBRE)"
       if st.session_state.zoom_pause_active
       else (
-          f"DIRECT {vitesse_sec:g}s"
+          f"CHIFFRES {vitesse_sec:g}s / GRAPHIQUE STABLE"
           if vitesse_sec > 0
           else "PAUSE MANUELLE"
       )
@@ -1835,6 +1849,21 @@ def afficher_tableau_de_bord() -> None:
       delta=f"Fonds : {reservoir:.2f} €",
       delta_color="off",
   )
+
+  return cible_courante
+
+
+def afficher_graphique_seul(cible_courante: dict) -> None:
+  df_cible = cible_courante["df"]
+  liq_info = cible_courante["liq"]
+  est_hausse = bool(cible_courante["est_hausse"])
+  prix_act = cible_courante["prix"]
+  entree_auto = cible_courante["entree"]
+  tp1_auto = cible_courante["tp1"]
+  tp2_auto = cible_courante["tp2"]
+  tp3_auto = cible_courante["tp3"]
+  lim_auto = cible_courante["limite"]
+  stop_auto = cible_courante["stop"]
 
   fig = make_subplots(
       rows=2,
@@ -2141,16 +2170,23 @@ def afficher_tableau_de_bord() -> None:
   )
 
 
-auto_actif_reel = (vitesse_sec > 0) and (not st.session_state.zoom_pause_active)
+auto_chiffres_actif = (vitesse_sec > 0) and (
+    not st.session_state.zoom_pause_active
+)
 
-if hasattr(st, "fragment") and auto_actif_reel:
+if hasattr(st, "fragment") and auto_chiffres_actif:
   @st.fragment(run_every=float(vitesse_sec))
-  def _fragment_live() -> None:
-    afficher_tableau_de_bord()
+  def _fragment_chiffres() -> None:
+    afficher_chiffres_live()
 
-  _fragment_live()
+  _fragment_chiffres()
 else:
-  afficher_tableau_de_bord()
-  if auto_actif_reel:
-    pytime.sleep(float(vitesse_sec))
-    st.rerun()
+  afficher_chiffres_live()
+
+donnees_graph = st.session_state.dernier_calcul_actif.get(actif_cible)
+if donnees_graph is None:
+  donnees_graph = calculer_actif_auto(
+      actif_cible, float(spread_points), contexte_catalyseur, mode_lecture_journee
+  )
+if donnees_graph is not None:
+  afficher_graphique_seul(donnees_graph)
