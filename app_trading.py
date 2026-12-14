@@ -186,6 +186,23 @@ st.markdown(
         color: #f87171;
         font-weight: 700;
       }
+      .table-lexique {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.9rem;
+      }
+      .table-lexique th, .table-lexique td {
+        border: 1px solid #1e293b;
+        padding: 8px 10px;
+        text-align: left;
+      }
+      .table-lexique th {
+        background-color: #131b2e;
+        color: #93c5fd;
+      }
+      .table-lexique tr:nth-child(even) {
+        background-color: #0f172a;
+      }
     </style>
     """,
     unsafe_allow_html=True,
@@ -2411,6 +2428,129 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   )
 
 
+def afficher_lexique_sigles() -> None:
+  with st.expander(
+      "📖 Lexique / Charte des sigles (BSL, SSL, FVG, OB, BOS, CHoCH, etc.)",
+      expanded=False,
+  ):
+    st.markdown(
+        """
+        <table class="table-lexique">
+          <thead>
+            <tr>
+              <th>Sigle / Mot</th>
+              <th>Nom complet</th>
+              <th>Ce que ça veut dire en simple</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><b>BUY / SELL</b></td>
+              <td>Achat / Vente</td>
+              <td><b>BUY</b> = on parie que le prix va monter. <b>SELL</b> = on parie que le prix va descendre.</td>
+            </tr>
+            <tr>
+              <td><b>TP1 / TP2 / TP3</b></td>
+              <td>Take Profit 1, 2, 3</td>
+              <td>Les 3 paliers d'objectifs de gain où le prix a des chances d'aller (du plus proche au plus loin).</td>
+            </tr>
+            <tr>
+              <td><b>Stop / Invalidation</b></td>
+              <td>Stop-Loss</td>
+              <td>Le prix limite de sécurité : si le marché le touche, le scénario est annulé pour couper la perte.</td>
+            </tr>
+            <tr>
+              <td><b>Spread</b></td>
+              <td>Écart achat / vente</td>
+              <td>La petite différence de prix prise par le courtier (ex. XTB) au moment d'ouvrir une position.</td>
+            </tr>
+            <tr>
+              <td><b>BSL (ou $$$)</b></td>
+              <td>Buy-Side Liquidity</td>
+              <td>Réserve d'ordres située <b>au-dessus</b> des anciens sommets (zone souvent attirée quand ça monte).</td>
+            </tr>
+            <tr>
+              <td><b>SSL</b></td>
+              <td>Sell-Side Liquidity</td>
+              <td>Réserve d'ordres située <b>en dessous</b> des anciens creux (zone souvent attirée quand ça descend).</td>
+            </tr>
+            <tr>
+              <td><b>EQH / EQL</b></td>
+              <td>Equal Highs / Equal Lows</td>
+              <td>Plusieurs sommets (EQH) ou plusieurs creux (EQL) presque au même niveau : zone de liquidité importante.</td>
+            </tr>
+            <tr>
+              <td><b>HH / HL</b></td>
+              <td>Higher High / Higher Low</td>
+              <td>Sommets et creux de plus en plus hauts = signe d'une tendance <b>haussière</b>.</td>
+            </tr>
+            <tr>
+              <td><b>LH / LL</b></td>
+              <td>Lower High / Lower Low</td>
+              <td>Sommets et creux de plus en plus bas = signe d'une tendance <b>baissière</b>.</td>
+            </tr>
+            <tr>
+              <td><b>BOS</b></td>
+              <td>Break of Structure</td>
+              <td>Cassure franche d'un sommet ou d'un creux qui confirme que la tendance continue dans le même sens.</td>
+            </tr>
+            <tr>
+              <td><b>CHoCH</b></td>
+              <td>Change of Character</td>
+              <td>Premier vrai retournement de structure (ex. une hausse casse son dernier creux et passe en baisse).</td>
+            </tr>
+            <tr>
+              <td><b>OB (Demand / Supply)</b></td>
+              <td>Orderblock</td>
+              <td>Zone où les gros acheteurs (<b>Demand</b>, bleu/vert) ou gros vendeurs (<b>Supply</b>, rouge) ont lancé un gros mouvement.</td>
+            </tr>
+            <tr>
+              <td><b>FVG / Imbalance</b></td>
+              <td>Fair Value Gap</td>
+              <td>Trou / déséquilibre laissé entre 3 bougies lors d'un mouvement rapide : le prix revient souvent le combler.</td>
+            </tr>
+            <tr>
+              <td><b>CRT-D-H / CRT-D-L</b></td>
+              <td>Candle Range Theory High / Low</td>
+              <td>Le point le plus haut (<b>H</b>) et le point le plus bas (<b>L</b>) de la plage récente (24 bougies).</td>
+            </tr>
+            <tr>
+              <td><b>Fib 0.5 / 0.618 / 0.786</b></td>
+              <td>Retracements de Fibonacci</td>
+              <td>Niveaux de repli classiques (50%, 61.8%, 78.6%) où le prix rebondit souvent avant de repartir.</td>
+            </tr>
+            <tr>
+              <td><b>Discount / Premium</b></td>
+              <td>Zone basse / Zone haute</td>
+              <td><b>Discount</b> (&lt; 0.5) = prix « en promo » (favorable aux achats). <b>Premium</b> (&gt; 0.5) = prix « cher » (favorable aux ventes/prises de profit).</td>
+            </tr>
+            <tr>
+              <td><b>VWAP</b></td>
+              <td>Volume Weighted Average Price</td>
+              <td>Prix moyen pondéré par les volumes : sert d'aimant et de repère entre acheteurs et vendeurs.</td>
+            </tr>
+            <tr>
+              <td><b>EMA 9 / EMA 21</b></td>
+              <td>Moyennes Mobiles Exponentielles</td>
+              <td>Courbes qui suivent le prix moyen récent (rapide = 9, plus lente = 21) pour voir le sens du mouvement.</td>
+            </tr>
+            <tr>
+              <td><b>RSI (14)</b></td>
+              <td>Relative Strength Index</td>
+              <td>Indicateur de force de 0 à 100 : au-dessus de 70 = surachat (très haut), en dessous de 30 = survente (très bas).</td>
+            </tr>
+            <tr>
+              <td><b>SMC</b></td>
+              <td>Smart Money Concepts</td>
+              <td>Méthode de lecture du graphique basée sur la liquidité (BSL/SSL), les Orderblocks (OB) et les cassures (BOS/CHoCH).</td>
+            </tr>
+          </tbody>
+        </table>
+        """,
+        unsafe_allow_html=True,
+    )
+
+
 auto_chiffres_actif = (vitesse_sec > 0) and (
     not st.session_state.zoom_pause_active
 )
@@ -2431,3 +2571,5 @@ if donnees_graph is None:
   )
 if donnees_graph is not None:
   afficher_graphique_seul(donnees_graph)
+
+afficher_lexique_sigles()
