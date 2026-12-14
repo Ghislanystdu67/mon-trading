@@ -566,7 +566,7 @@ def detecter_orderblocks(
         demand = {
             "bas": float(lows[i]),
             "haut": float(max(opens[i], highs[i])),
-            "label": "OB H1/H4 Demand",
+            "label": "OB H4 / Demand",
         }
     if supply is None and closes[i] > opens[i]:
       if (
@@ -576,7 +576,7 @@ def detecter_orderblocks(
         supply = {
             "bas": float(min(opens[i], lows[i])),
             "haut": float(highs[i]),
-            "label": "OB H1/H4 Supply",
+            "label": "OB H1 / Supply",
         }
     if demand is not None and supply is not None:
       break
@@ -1015,6 +1015,10 @@ def calculer_liquidite_et_structure(
       "ralentissement": ralentissement,
       "haut_recent": float(np.max(highs[-3:])),
       "bas_recent": float(np.min(lows[-3:])),
+      "plus_bas_8": float(np.min(lows[-8:])) if n >= 8 else float(np.min(lows)),
+      "plus_haut_8": (
+          float(np.max(highs[-8:])) if n >= 8 else float(np.max(highs))
+      ),
   }
 
 
@@ -1356,84 +1360,164 @@ def calculer_actif_auto(
   dist_s = max(atr_v * cfg["mult_stop"], prix_v * 0.0018)
   pas_secours = max(atr_v * 0.65, prix_v * 0.002)
 
-  tp3_franchi_plan = False
   tp1_atteint_plan = False
+  tp2_atteint_plan = False
+  tp3_franchi_plan = False
+  stop_touche_plan = False
+  recalibre_apres_stop = False
   note_paliers = "Paliers initiaux actifs"
+  etat_niveaux_txt = "En attente de validation des niveaux"
 
   if plan_existant is not None:
-    if plan_existant["est_hausse"]:
+    est_h_prev = bool(plan_existant["est_hausse"])
+    if est_h_prev:
       tp1_atteint_plan = (
           prix_v >= plan_existant["tp1"]
           or liq["haut_recent"] >= plan_existant["tp1"]
       )
+      tp2_atteint_plan = (
+          prix_v >= plan_existant["tp2"]
+          or liq["haut_recent"] >= plan_existant["tp2"]
+      )
       tp3_franchi_plan = (
           prix_v >= plan_existant["tp3"]
           or liq["haut_recent"] >= plan_existant["tp3"]
+      )
+      stop_touche_plan = (
+          prix_v <= plan_existant["stop"]
+          or liq["bas_recent"] <= plan_existant["stop"]
       )
     else:
       tp1_atteint_plan = (
           prix_v <= plan_existant["tp1"]
           or liq["bas_recent"] <= plan_existant["tp1"]
       )
+      tp2_atteint_plan = (
+          prix_v <= plan_existant["tp2"]
+          or liq["bas_recent"] <= plan_existant["tp2"]
+      )
       tp3_franchi_plan = (
           prix_v <= plan_existant["tp3"]
           or liq["bas_recent"] <= plan_existant["tp3"]
       )
+      stop_touche_plan = (
+          prix_v >= plan_existant["stop"]
+          or liq["haut_recent"] >= plan_existant["stop"]
+      )
 
-  if (
-      plan_existant is not None
-      and not tp3_franchi_plan
-      and plan_existant["est_hausse"] == hausse_b
-  ):
-    entree_v = plan_existant["entree"]
-    tp1_v = plan_existant["tp1"]
-    lim_v = plan_existant["limite"]
-    stop_v = plan_existant["stop"]
-    direction_txt = plan_existant["direction"]
+    # Vérifie si le stop a été touché puis le marché est reparti dans le sens prévu
+    retour_dans_sens_prevu = (
+        stop_touche_plan
+        and est_h_prev == hausse_b
+        and (
+            (est_h_prev and prix_v > plan_existant["stop"])
+            or ((not est_h_prev) and prix_v < plan_existant["stop"])
+        )
+    )
 
-    if tp1_atteint_plan:
-      facteur_allure = 0.55 if liq["ralentissement"] else 1.15
+    if retour_dans_sens_prevu:
+      recalibre_apres_stop = True
+      hausse_b = est_h_prev
+      entree_v = prix_v + spread_val if hausse_b else prix_v
       if hausse_b:
+        # Stop élargi sous la mèche récente pour éviter une 2e chasse au stop
+        base_bas = min(liq["plus_bas_8"], plan_existant["stop"])
+        stop_v = max(
+            0.0001, base_bas - max(atr_v * 0.45, pas_secours * 0.4)
+        )
+        tp1_v = max(entree_v + pas_secours, plan_existant["tp1"], bsl[0])
+        tp2_v = max(tp1_v + pas_secours * 0.75, plan_existant["tp2"], bsl[1])
+        tp3_v = max(tp2_v + pas_secours * 0.75, plan_existant["tp3"], bsl[2])
+        lim_v = tp1_v
+        direction_txt = "SCÉNARIO BUY RECALIBRÉ (APRÈS STOP) → ACHETER"
+      else:
+        base_haut = max(liq["plus_haut_8"], plan_existant["stop"])
+        stop_v = base_haut + max(atr_v * 0.45, pas_secours * 0.4)
+        tp1_v = max(
+            0.0001, min(entree_v - pas_secours, plan_existant["tp1"], ssl[0])
+        )
         tp2_v = max(
-            tp1_v + pas_secours * 0.45 * facteur_allure,
-            bsl[1]
-            if len(bsl) > 1
-            else tp1_v + pas_secours * facteur_allure,
+            0.0001,
+            min(tp1_v - pas_secours * 0.75, plan_existant["tp2"], ssl[1]),
         )
         tp3_v = max(
-            tp2_v + pas_secours * 0.45 * facteur_allure,
-            bsl[2]
-            if len(bsl) > 2
-            else tp2_v + pas_secours * facteur_allure,
+            0.0001,
+            min(tp2_v - pas_secours * 0.75, plan_existant["tp3"], ssl[2]),
+        )
+        lim_v = tp1_v
+        direction_txt = "SCÉNARIO SELL RECALIBRÉ (APRÈS STOP) → VENDRE"
+      note_paliers = (
+          "Stop touché puis retour dans le sens prévu → Stop élargi & TP1-TP3"
+          " recalibrés"
+      )
+    elif not tp3_franchi_plan and est_h_prev == hausse_b:
+      entree_v = plan_existant["entree"]
+      tp1_v = plan_existant["tp1"]
+      lim_v = plan_existant["limite"]
+      stop_v = plan_existant["stop"]
+      direction_txt = plan_existant["direction"]
+
+      if tp1_atteint_plan:
+        facteur_allure = 0.55 if liq["ralentissement"] else 1.15
+        if hausse_b:
+          tp2_v = max(
+              tp1_v + pas_secours * 0.45 * facteur_allure,
+              bsl[1]
+              if len(bsl) > 1
+              else tp1_v + pas_secours * facteur_allure,
+          )
+          tp3_v = max(
+              tp2_v + pas_secours * 0.45 * facteur_allure,
+              bsl[2]
+              if len(bsl) > 2
+              else tp2_v + pas_secours * facteur_allure,
+          )
+        else:
+          tp2_v = max(
+              0.0001,
+              min(
+                  tp1_v - pas_secours * 0.45 * facteur_allure,
+                  ssl[1]
+                  if len(ssl) > 1
+                  else tp1_v - pas_secours * facteur_allure,
+              ),
+          )
+          tp3_v = max(
+              0.0001,
+              min(
+                  tp2_v - pas_secours * 0.45 * facteur_allure,
+                  ssl[2]
+                  if len(ssl) > 2
+                  else tp2_v - pas_secours * facteur_allure,
+              ),
+          )
+        note_paliers = (
+            "TP1 validé ✓ → mouvement ralenti : TP2/TP3 rapprochés"
+            if liq["ralentissement"]
+            else "TP1 validé ✓ → poussée active : TP2/TP3 étendus"
         )
       else:
-        tp2_v = max(
-            0.0001,
-            min(
-                tp1_v - pas_secours * 0.45 * facteur_allure,
-                ssl[1]
-                if len(ssl) > 1
-                else tp1_v - pas_secours * facteur_allure,
-            ),
-        )
-        tp3_v = max(
-            0.0001,
-            min(
-                tp2_v - pas_secours * 0.45 * facteur_allure,
-                ssl[2]
-                if len(ssl) > 2
-                else tp2_v - pas_secours * facteur_allure,
-            ),
-        )
-      note_paliers = (
-          "TP1 atteint → mouvement ralenti : TP2/TP3 rapprochés"
-          if liq["ralentissement"]
-          else "TP1 atteint → poussée active : TP2/TP3 étendus"
-      )
+        tp2_v = plan_existant["tp2"]
+        tp3_v = plan_existant["tp3"]
+        note_paliers = "Plan maintenu jusqu'à TP1"
     else:
-      tp2_v = plan_existant["tp2"]
-      tp3_v = plan_existant["tp3"]
-      note_paliers = "Plan maintenu jusqu'à TP1"
+      entree_v = prix_v + spread_val if hausse_b else prix_v
+      if hausse_b:
+        tp1_v = max(entree_v + pas_secours + spread_val * 0.5, bsl[0])
+        tp2_v = max(tp1_v + pas_secours * 0.7, bsl[1])
+        tp3_v = max(tp2_v + pas_secours * 0.7, bsl[2])
+        lim_v = tp1_v
+        stop_v = max(0.0001, entree_v - dist_s)
+        direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
+      else:
+        tp1_v = max(
+            0.0001, min(entree_v - pas_secours - spread_val * 0.5, ssl[0])
+        )
+        tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.7, ssl[1]))
+        tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.7, ssl[2]))
+        lim_v = tp1_v
+        stop_v = entree_v + dist_s
+        direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
   else:
     entree_v = prix_v + spread_val if hausse_b else prix_v
     if hausse_b:
@@ -1452,7 +1536,13 @@ def calculer_actif_auto(
       lim_v = tp1_v
       stop_v = entree_v + dist_s
       direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
-    tp3_franchi_plan = False
+
+  etat_niveaux_txt = (
+      f"TP1: {'✓' if tp1_atteint_plan else '⏳'} | "
+      f"TP2: {'✓' if tp2_atteint_plan else '⏳'} | "
+      f"TP3: {'✓' if tp3_franchi_plan else '⏳'} | "
+      f"Stop: {'⚠️ touché (recalibré)' if recalibre_apres_stop else ('🛑 touché' if stop_touche_plan else '✓ intact')}"
+  )
 
   st.session_state.plans_actifs[cle_plan] = {
       "est_hausse": hausse_b,
@@ -1491,7 +1581,7 @@ def calculer_actif_auto(
     ajuste_ctx -= 8
 
   if hausse_b:
-    invalidation_touchee = prix_v <= stop_v
+    invalidation_touchee = (prix_v <= stop_v) and not recalibre_apres_stop
     invalidation_proche = (not invalidation_touchee) and (
         prix_v <= stop_v + marge_alerte
         or "fragile" in contexte_txt.lower()
@@ -1530,7 +1620,7 @@ def calculer_actif_auto(
         ),
     ]
   else:
-    invalidation_touchee = prix_v >= stop_v
+    invalidation_touchee = (prix_v >= stop_v) and not recalibre_apres_stop
     invalidation_proche = (not invalidation_touchee) and (
         prix_v >= stop_v - marge_alerte
         or "fragile" in contexte_txt.lower()
@@ -1568,7 +1658,13 @@ def calculer_actif_auto(
         ),
     ]
 
-  if invalidation_touchee:
+  if recalibre_apres_stop:
+    invalidation_txt = (
+        "RECALIBRÉ APRÈS STOP — Stop précédent touché mais marché reparti"
+        f" dans le bon sens : nouveau Stop {formater_prix(stop_v)} & TP1"
+        f" {formater_prix(tp1_v)}."
+    )
+  elif invalidation_touchee:
     invalidation_txt = (
         "SCÉNARIO ANNULÉ — Stop / Invalidation franchi(e) à"
         f" {formater_prix(stop_v)} : ne plus suivre ce sens."
@@ -1619,7 +1715,10 @@ def calculer_actif_auto(
       "invalidation_touchee": invalidation_touchee,
       "invalidation_proche": invalidation_proche,
       "tp1_atteint": tp1_atteint_plan,
+      "tp2_atteint": tp2_atteint_plan,
       "tp3_franchi": tp3_franchi_plan,
+      "recalibre_apres_stop": recalibre_apres_stop,
+      "etat_niveaux_txt": etat_niveaux_txt,
       "note_paliers": note_paliers,
       "bougies_validees": bougies_validees,
       "trois_validees": trois_validees,
@@ -1739,11 +1838,11 @@ def afficher_chiffres_live() -> dict:
         """,
         unsafe_allow_html=True,
     )
-  elif cible_courante["invalidation_proche"]:
+  elif cible_courante["recalibre_apres_stop"] or cible_courante["invalidation_proche"]:
     st.markdown(
         f"""
         <div class="box-inv-warn">
-          ⚠️ {cible_courante['invalidation']}
+          🔄 {cible_courante['invalidation']}
         </div>
         """,
         unsafe_allow_html=True,
@@ -1767,11 +1866,11 @@ def afficher_chiffres_live() -> dict:
         """,
         unsafe_allow_html=True,
     )
-  elif cible_courante["tp1_atteint"]:
+  elif cible_courante["tp1_atteint"] or cible_courante["recalibre_apres_stop"]:
     st.markdown(
         f"""
         <div class="box-tp3-done">
-          🎯 <b>{cible_courante['note_paliers']}</b> — TP2 : {formater_prix(tp2_auto)} | TP3 : {formater_prix(tp3_auto)}
+          🎯 <b>{cible_courante['note_paliers']}</b> ({cible_courante['etat_niveaux_txt']}) — TP2 : {formater_prix(tp2_auto)} | TP3 : {formater_prix(tp3_auto)}
         </div>
         """,
         unsafe_allow_html=True,
@@ -1781,7 +1880,7 @@ def afficher_chiffres_live() -> dict:
       f"""
       <div class="box-favori">
         ⭐ <b>Scénario favorisé (le plus probable) :</b> {cible_courante['scenario_favori']}<br/>
-        <span style="font-size:0.85rem;color:#93c5fd;">{p_actif['focus']} | Mode : {mode_lecture_journee} | Contexte : {cible_courante['contexte_txt']}</span>
+        <span style="font-size:0.85rem;color:#93c5fd;">Suivi niveaux : <b>{cible_courante['etat_niveaux_txt']}</b> | {p_actif['focus']}</span>
       </div>
       """,
       unsafe_allow_html=True,
@@ -1815,9 +1914,9 @@ def afficher_chiffres_live() -> dict:
           <div class="chip">🎯 <b>Entrée (avec spread) :</b> {formater_prix(entree_auto)}</div>
           <div class="chip">✅ <b>Limite auto (= TP1) :</b> {formater_prix(lim_auto)}</div>
           <div class="chip">🛑 <b>Invalidation / Stop :</b> {formater_prix(stop_auto)}</div>
-          <div class="chip">🎯 <b>TP1 (1re clôture) :</b> {formater_prix(tp1_auto)}</div>
-          <div class="chip">🔁 <b>TP2 (relance si TP1 ok) :</b> {formater_prix(tp2_auto)}</div>
-          <div class="chip">⚡ <b>TP3 (fin de cycle) :</b> {formater_prix(tp3_auto)}</div>
+          <div class="chip">🎯 <b>TP1 {'✓' if cible_courante['tp1_atteint'] else ''} :</b> {formater_prix(tp1_auto)}</div>
+          <div class="chip">🔁 <b>TP2 {'✓' if cible_courante['tp2_atteint'] else ''} :</b> {formater_prix(tp2_auto)}</div>
+          <div class="chip">⚡ <b>TP3 {'✓' if cible_courante['tp3_franchi'] else ''} :</b> {formater_prix(tp3_auto)}</div>
           <div class="chip">🕯️ <b>Bougie :</b> {liq_info['lecture_bougie']}</div>
           <div class="chip">⚖️ <b>VWAP :</b> {formater_prix(liq_info['vwap'])} ({liq_info['vwap_info']['note_vwap']})</div>
           <div class="chip">📈 <b>RSI (14) :</b> {zone_rsi_texte}</div>
@@ -2093,7 +2192,6 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
         col=1,
     )
 
-    # Boîte Position TradingView (Rouge = Risque Stop, Bleu = Objectif TP)
     fig.add_shape(
         type="rect",
         x0=x_box_start,
@@ -2117,7 +2215,6 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
         col=1,
     )
 
-  # Trajectoire scénario : retest Fib/zone puis impulsion TP1 -> TP2 -> TP3
   if est_hausse:
     point_retest = max(
         stop_auto + abs(entree_auto - stop_auto) * 0.25,
