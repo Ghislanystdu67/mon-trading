@@ -211,6 +211,15 @@ def heure_paris_maintenant() -> str:
   return maintenant_paris().strftime("%H:%M:%S")
 
 
+def est_weekend_paris(dt_paris: datetime | None = None) -> bool:
+  dt_ref = dt_paris if dt_paris is not None else maintenant_paris()
+  return dt_ref.weekday() in (5, 6)
+
+
+def actif_par_defaut_selon_jour(dt_paris: datetime | None = None) -> str:
+  return "BTC-USD" if est_weekend_paris(dt_paris) else "GC=F"
+
+
 def categorie_actif(symbole: str) -> str:
   sym = symbole.upper().strip()
   if sym.endswith("-USD") or sym.endswith("-EUR") or sym in {"BTC", "ETH", "SOL"}:
@@ -1028,17 +1037,41 @@ config_chiffres_rapides = {
     "5m (vérifié)": {"periode": "5d", "intervalle": "5m"},
 }
 
+dt_paris_init = maintenant_paris()
+est_we_init = est_weekend_paris(dt_paris_init)
+actif_defaut_init = actif_par_defaut_selon_jour(dt_paris_init)
+
 st.sidebar.header("1. BTC, Or & Pétrole")
 liste_brute = st.sidebar.text_area(
     "Actifs suivis (BTC, Or, Pétrole)",
     value="BTC-USD, GC=F, BZ=F",
     height=68,
 )
-tickers = [t.strip().upper() for t in liste_brute.split(",") if t.strip()]
-if not tickers:
-  tickers = ["BTC-USD", "GC=F", "BZ=F"]
+tickers_saisis = [t.strip().upper() for t in liste_brute.split(",") if t.strip()]
+if not tickers_saisis:
+  tickers_saisis = ["BTC-USD", "GC=F", "BZ=F"]
 
-actif_cible = st.sidebar.selectbox("Actif affiché", options=tickers, index=0)
+# En semaine : Or (GC=F) en premier ; le week-end : BTC (BTC-USD) en premier
+tickers = sorted(
+    tickers_saisis,
+    key=lambda x: (0 if x == actif_defaut_init else 1, tickers_saisis.index(x)),
+)
+
+periode_courante = "weekend" if est_we_init else "semaine"
+if (
+    st.session_state.get("periode_jour_precedente") != periode_courante
+    or st.session_state.get("actif_affiche") not in tickers
+):
+  st.session_state["periode_jour_precedente"] = periode_courante
+  st.session_state["actif_affiche"] = (
+      actif_defaut_init if actif_defaut_init in tickers else tickers[0]
+  )
+
+actif_cible = st.sidebar.selectbox(
+    "Actif affiché (auto: Or semaine / BTC week-end)",
+    options=tickers,
+    key="actif_affiche",
+)
 
 mode_lecture_journee = st.sidebar.selectbox(
     "Lecture Journée (1d) vs À l'heure",
@@ -1768,6 +1801,11 @@ def afficher_chiffres_live() -> dict:
   spread_badge = (
       f" | Spread: {spread_points:.2f}" if spread_points > 0 else ""
   )
+  mode_jour_badge = (
+      "Week-end → BTC prioritaire"
+      if est_weekend_paris(dt_actuel)
+      else "Semaine → Or prioritaire"
+  )
 
   st.markdown(
       f"### 📊 {p_actif['nom']} ({actif_cible}) — {formater_prix(prix_act)} "
@@ -1777,7 +1815,8 @@ def afficher_chiffres_live() -> dict:
       f"| 🕒 {heure_exacte} "
       f"<span style='font-size:0.85rem;color:#fbbf24;'>| Dernier chgt:"
       f" {dernier_chgt_brut}</span> "
-      f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt}]</span>",
+      f"<span style='font-size:0.8rem;color:#34d399;'>[{etat_flux_txt} •"
+      f" {mode_jour_badge}]</span>",
       unsafe_allow_html=True,
   )
 
