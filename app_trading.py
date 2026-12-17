@@ -479,6 +479,8 @@ def obtenir_ajustement_auto(cle_plan: str) -> dict:
   if cle_plan not in st.session_state.ajustements_auto:
     st.session_state.ajustements_auto[cle_plan] = {
         "mult_stop_bonus": 0.0,
+        "mult_tp1_bonus": 0.0,
+        "seuil_confirmation_bonus": 0,
         "marge_entree_bonus": 0.0,
         "wins": 0,
         "losses": 0,
@@ -491,13 +493,18 @@ def obtenir_ajustement_auto(cle_plan: str) -> dict:
         "bt_stop_pct": 0.0,
         "dernier_ajustement": "Apprentissage continu actif (Yahoo + repère XTB)",
     }
+  else:
+    aj_ex = st.session_state.ajustements_auto[cle_plan]
+    aj_ex.setdefault("mult_tp1_bonus", 0.0)
+    aj_ex.setdefault("seuil_confirmation_bonus", 0)
+    aj_ex.setdefault("marge_entree_bonus", 0.0)
   return st.session_state.ajustements_auto[cle_plan]
 
 
 def executer_essais_historiques(
     cle_plan: str, df_graph: pd.DataFrame, mult_stop_base: float
 ) -> dict:
-  """Simule des essais passés sur les bougies historiques et met à jour le taux de réussite."""
+  """Simule des essais passés sur les bougies historiques et adapte Entrée, Stop, TP1 et confirmation."""
   if df_graph is None or len(df_graph) < 25:
     return {
         "essais": 0,
@@ -516,6 +523,11 @@ def executer_essais_historiques(
   closes = df_graph["Close"].to_numpy(dtype=float)
   idx_arr = df_graph.index
 
+  aj = obtenir_ajustement_auto(cle_plan)
+  mult_tp1_courant = float(
+      np.clip(1.0 + float(aj.get("mult_tp1_bonus", 0.0)), 0.55, 1.35)
+  )
+
   atr_s = AverageTrueRange(
       high=df_graph["High"],
       low=df_graph["Low"],
@@ -530,25 +542,30 @@ def executer_essais_historiques(
 
   debut = max(14, len(df_graph) - 90)
   for i in range(debut, len(df_graph) - 6):
-    atr_i = float(atr_s.iloc[i]) if pd.notna(atr_s.iloc[i]) and atr_s.iloc[i] > 0 else closes[i] * 0.01
+    atr_i = (
+        float(atr_s.iloc[i])
+        if pd.notna(atr_s.iloc[i]) and atr_s.iloc[i] > 0
+        else closes[i] * 0.01
+    )
     hausse_i = bool(closes[i] >= opens[i])
     entree_i = float(closes[i])
     stop_dist = max(atr_i * mult_stop_base, entree_i * 0.0025)
 
-    # TP1 calé sur le haut/bas de bougie récent avant retournement
     if hausse_i:
       haut_bougie_cible = max(
           float(np.max(highs[max(0, i - 2) : i + 2])),
           entree_i + max(atr_i * 0.65, entree_i * 0.0025),
       )
-      tp1_i = haut_bougie_cible
+      tp1_i = entree_i + (haut_bougie_cible - entree_i) * mult_tp1_courant
       stop_i = max(0.0001, entree_i - stop_dist)
     else:
       bas_bougie_cible = min(
           float(np.min(lows[max(0, i - 2) : i + 2])),
           entree_i - max(atr_i * 0.65, entree_i * 0.0025),
       )
-      tp1_i = max(0.0001, bas_bougie_cible)
+      tp1_i = max(
+          0.0001, entree_i - (entree_i - bas_bougie_cible) * mult_tp1_courant
+      )
       stop_i = entree_i + stop_dist
 
     essais += 1
@@ -584,15 +601,41 @@ def executer_essais_historiques(
   tp1_pct = round((tp1_ok_cnt / essais) * 100.0, 1) if essais > 0 else 0.0
   stop_pct = round((stop_ok_cnt / essais) * 100.0, 1) if essais > 0 else 0.0
 
-  aj = obtenir_ajustement_auto(cle_plan)
   aj["bt_essais"] = essais
   aj["bt_tp1_pct"] = tp1_pct
   aj["bt_stop_pct"] = stop_pct
   if essais > 0:
     if tp1_pct < 48.0:
-      aj["mult_stop_bonus"] = round(min(0.45, float(aj["mult_stop_bonus"]) + 0.03), 3)
+      aj["mult_stop_bonus"] = round(
+          min(0.45, float(aj["mult_stop_bonus"]) + 0.03), 3
+      )
+      aj["mult_tp1_bonus"] = round(
+          max(-0.35, float(aj["mult_tp1_bonus"]) - 0.04), 3
+      )
+      aj["marge_entree_bonus"] = round(
+          min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.04), 3
+      )
+      aj["seuil_confirmation_bonus"] = int(
+          min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
+      )
+      aj["dernier_ajustement"] = (
+          f"Essais bas ({tp1_pct}%) → Entrée reculée, Stop élargi, TP1"
+          f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre renforcé"
+          f" (+{aj['seuil_confirmation_bonus']})"
+      )
     elif tp1_pct >= 65.0:
-      aj["mult_stop_bonus"] = round(max(-0.15, float(aj["mult_stop_bonus"]) - 0.01), 3)
+      aj["mult_stop_bonus"] = round(
+          max(-0.15, float(aj["mult_stop_bonus"]) - 0.01), 3
+      )
+      aj["mult_tp1_bonus"] = round(
+          min(0.20, float(aj["mult_tp1_bonus"]) + 0.02), 3
+      )
+      aj["marge_entree_bonus"] = round(
+          max(0.0, float(aj.get("marge_entree_bonus", 0.0)) - 0.02), 3
+      )
+      aj["seuil_confirmation_bonus"] = int(
+          max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
+      )
   sauvegarder_memoire_disque()
 
   res = {
@@ -674,9 +717,10 @@ def evaluer_mouvement_et_timing(
     elif nb_bougies_est <= 8.0:
       allure_tp1 = f"TP1 accessible (~{nb_bougies_est:.1f} bougies)"
     else:
-      allure_tp1 = f"TP1 lointain (~{nb_bougies_est:.0f} bougies — patience requise)"
+      allure_tp1 = (
+          f"TP1 lointain (~{nb_bougies_est:.0f} bougies — patience requise)"
+      )
 
-  # Règle stricte pour le feu vert "BON MOMENT"
   ecart_entree_pct = abs(prix_v - entree_v) / max(prix_v, 1e-9) * 100.0
   zone_entree_stricte = ecart_entree_pct <= max(
       0.22, (atr_g / max(prix_v, 1e-9)) * 75.0
@@ -747,7 +791,11 @@ def calculer_probabilites_paliers(
   bonus_histo = (taux_histo - 0.55) * 28.0
 
   bt_tp1_pct = float(aj_auto.get("bt_tp1_pct", 0.0))
-  bonus_bt = ((bt_tp1_pct - 55.0) * 0.25) if int(aj_auto.get("bt_essais", 0)) > 0 else 0.0
+  bonus_bt = (
+      ((bt_tp1_pct - 55.0) * 0.25)
+      if int(aj_auto.get("bt_essais", 0)) > 0
+      else 0.0
+  )
 
   bonus_structure = (
       (score_sens - 4) * 2.5
@@ -915,10 +963,18 @@ def mettre_a_jour_trade_virtuel(
         aj["tp3_hits"] += 1
         tv["statut"] = "GAGNÉ (TP3)"
         aj["wins"] += 1
-        aj["mult_stop_bonus"] = round(max(-0.15, aj["mult_stop_bonus"] - 0.03), 3)
+        aj["mult_stop_bonus"] = round(
+            max(-0.15, float(aj["mult_stop_bonus"]) - 0.03), 3
+        )
+        aj["mult_tp1_bonus"] = round(
+            min(0.20, float(aj.get("mult_tp1_bonus", 0.0)) + 0.02), 3
+        )
+        aj["seuil_confirmation_bonus"] = int(
+            max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
+        )
         aj["dernier_ajustement"] = (
-            f"TP3 atteint ✓ → Stop légèrement resserré"
-            f" ({aj['mult_stop_bonus']:+.2f})"
+            f"TP3 atteint ✓ → Stop resserré ({aj['mult_stop_bonus']:+.2f}),"
+            f" TP1 ({aj['mult_tp1_bonus']:+.2f}) & filtre assoupli"
         )
         modifie = True
         st.session_state.journal_virtuel.insert(
@@ -941,10 +997,22 @@ def mettre_a_jour_trade_virtuel(
       elif prix_v <= tv["stop"] or bas_rapide <= tv["stop"]:
         tv["statut"] = "PERDU (STOP)"
         aj["losses"] += 1
-        aj["mult_stop_bonus"] = round(min(0.60, aj["mult_stop_bonus"] + 0.12), 3)
-        aj["marge_entree_bonus"] = round(min(0.40, aj["marge_entree_bonus"] + 0.08), 3)
+        aj["mult_stop_bonus"] = round(
+            min(0.60, float(aj["mult_stop_bonus"]) + 0.12), 3
+        )
+        aj["mult_tp1_bonus"] = round(
+            max(-0.35, float(aj.get("mult_tp1_bonus", 0.0)) - 0.06), 3
+        )
+        aj["seuil_confirmation_bonus"] = int(
+            min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
+        )
+        aj["marge_entree_bonus"] = round(
+            min(0.45, float(aj["marge_entree_bonus"]) + 0.08), 3
+        )
         aj["dernier_ajustement"] = (
-            "Stop touché 🛑 → Stop élargi (+0.12) & repli plus prudent"
+            "Stop touché 🛑 → Entrée reculée, Stop élargi (+0.12), TP1"
+            f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre durci"
+            f" (+{aj['seuil_confirmation_bonus']})"
         )
         modifie = True
         st.session_state.journal_virtuel.insert(
@@ -995,10 +1063,18 @@ def mettre_a_jour_trade_virtuel(
         aj["tp3_hits"] += 1
         tv["statut"] = "GAGNÉ (TP3)"
         aj["wins"] += 1
-        aj["mult_stop_bonus"] = round(max(-0.15, aj["mult_stop_bonus"] - 0.03), 3)
+        aj["mult_stop_bonus"] = round(
+            max(-0.15, float(aj["mult_stop_bonus"]) - 0.03), 3
+        )
+        aj["mult_tp1_bonus"] = round(
+            min(0.20, float(aj.get("mult_tp1_bonus", 0.0)) + 0.02), 3
+        )
+        aj["seuil_confirmation_bonus"] = int(
+            max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
+        )
         aj["dernier_ajustement"] = (
-            f"TP3 atteint ✓ → Stop légèrement resserré"
-            f" ({aj['mult_stop_bonus']:+.2f})"
+            f"TP3 atteint ✓ → Stop resserré ({aj['mult_stop_bonus']:+.2f}),"
+            f" TP1 ({aj['mult_tp1_bonus']:+.2f}) & filtre assoupli"
         )
         modifie = True
         st.session_state.journal_virtuel.insert(
@@ -1021,10 +1097,22 @@ def mettre_a_jour_trade_virtuel(
       elif prix_v >= tv["stop"] or haut_rapide >= tv["stop"]:
         tv["statut"] = "PERDU (STOP)"
         aj["losses"] += 1
-        aj["mult_stop_bonus"] = round(min(0.60, aj["mult_stop_bonus"] + 0.12), 3)
-        aj["marge_entree_bonus"] = round(min(0.40, aj["marge_entree_bonus"] + 0.08), 3)
+        aj["mult_stop_bonus"] = round(
+            min(0.60, float(aj["mult_stop_bonus"]) + 0.12), 3
+        )
+        aj["mult_tp1_bonus"] = round(
+            max(-0.35, float(aj.get("mult_tp1_bonus", 0.0)) - 0.06), 3
+        )
+        aj["seuil_confirmation_bonus"] = int(
+            min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
+        )
+        aj["marge_entree_bonus"] = round(
+            min(0.45, float(aj["marge_entree_bonus"]) + 0.08), 3
+        )
         aj["dernier_ajustement"] = (
-            "Stop touché 🛑 → Stop élargi (+0.12) & repli plus prudent"
+            "Stop touché 🛑 → Entrée reculée, Stop élargi (+0.12), TP1"
+            f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre durci"
+            f" (+{aj['seuil_confirmation_bonus']})"
         )
         modifie = True
         st.session_state.journal_virtuel.insert(
@@ -1377,7 +1465,9 @@ def analyser_structure_smc(
         biais_structure = True
         cassure_structure_validee = True
         structure_label = "Poussée haussière au-dessus du sommet récent"
-        evenement_smc = f"Cassure au-dessus de {formater_prix(max(h_prev, h_last))}"
+        evenement_smc = (
+            f"Cassure au-dessus de {formater_prix(max(h_prev, h_last))}"
+        )
       else:
         structure_label = "Range / Transition (EQH / EQL)"
         evenement_smc = "Attente cassure nette (BOS) ou retournement (CHoCH)"
@@ -1499,28 +1589,55 @@ def calculer_entree_et_tp1_bougie(
     df_ref: pd.DataFrame,
     marge_bonus: float = 0.0,
 ) -> tuple[float, str, float]:
-  """Entrée début/repli de bougie et TP1 calé sur le haut/bas de bougie avant retournement."""
+  """Positionne l'entrée au début/repli de bougie pour maximiser le gain, et TP1 au sommet/creux."""
   fib_info = liq["fib_info"]
   obs = liq["obs"]
   marge_stop = max(
       atr_g * (0.45 + marge_bonus), dist_s * 0.35, prix_v * 0.0015
   )
 
-  highs_arr = df_ref["High"].to_numpy(dtype=float) if len(df_ref) >= 1 else np.array([prix_v])
-  lows_arr = df_ref["Low"].to_numpy(dtype=float) if len(df_ref) >= 1 else np.array([prix_v])
-  opens_arr = df_ref["Open"].to_numpy(dtype=float) if len(df_ref) >= 1 else np.array([prix_v])
+  facteur_repli = float(np.clip(0.35 + marge_bonus, 0.15, 0.85))
+
+  highs_arr = (
+      df_ref["High"].to_numpy(dtype=float)
+      if len(df_ref) >= 1
+      else np.array([prix_v])
+  )
+  lows_arr = (
+      df_ref["Low"].to_numpy(dtype=float)
+      if len(df_ref) >= 1
+      else np.array([prix_v])
+  )
+  opens_arr = (
+      df_ref["Open"].to_numpy(dtype=float)
+      if len(df_ref) >= 1
+      else np.array([prix_v])
+  )
 
   haut_bougie_actuelle = max(float(highs_arr[-1]), float(opens_arr[-1]), prix_v)
   bas_bougie_actuelle = min(float(lows_arr[-1]), float(opens_arr[-1]), prix_v)
-  haut_bougies_3 = float(np.max(highs_arr[-3:])) if len(highs_arr) >= 3 else haut_bougie_actuelle
-  bas_bougies_3 = float(np.min(lows_arr[-3:])) if len(lows_arr) >= 3 else bas_bougie_actuelle
+  ouverture_actuelle = float(opens_arr[-1])
+  amp_bougie = max(haut_bougie_actuelle - bas_bougie_actuelle, atr_g * 0.25)
+
+  haut_bougies_3 = (
+      float(np.max(highs_arr[-3:]))
+      if len(highs_arr) >= 3
+      else haut_bougie_actuelle
+  )
+  bas_bougies_3 = (
+      float(np.min(lows_arr[-3:]))
+      if len(lows_arr) >= 3
+      else bas_bougie_actuelle
+  )
 
   if hausse_b:
-    candidats_bas = [prix_v, float(opens_arr[-1])]
+    repli_bougie = min(
+        ouverture_actuelle,
+        haut_bougie_actuelle - amp_bougie * facteur_repli,
+    )
+    candidats_bas = [repli_bougie, bas_bougie_actuelle]
     if fib_info["fib_618"] < prix_v:
       candidats_bas.append(float(fib_info["fib_618"]))
-    if fib_info["fib_786"] < prix_v:
-      candidats_bas.append(float(fib_info["fib_786"]))
     if obs.get("demand"):
       haut_dem = float(obs["demand"]["haut"])
       if haut_dem < prix_v:
@@ -1532,7 +1649,6 @@ def calculer_entree_et_tp1_bougie(
       cible_basse = min(prix_v, stop_estime + marge_stop)
     entree_ideale = max(0.0001, cible_basse + spread_val)
 
-    # TP1 : haut de bougie / sommet proche avant que ça ne retombe
     cibles_haut = [
         x
         for x in [haut_bougie_actuelle, haut_bougies_3] + list(liq["bsl"])
@@ -1544,13 +1660,19 @@ def calculer_entree_et_tp1_bougie(
         else entree_ideale + max(atr_g * 0.65, prix_v * 0.0025)
     )
 
-    if prix_v <= cible_basse + max(atr_g * 0.25, prix_v * 0.001):
-      etat_entree = "Zone basse atteinte (bon moment BUY)"
+    if prix_v <= entree_ideale + max(atr_g * 0.15, prix_v * 0.0008):
+      etat_entree = "Bas de bougie atteint (entrée BUY optimisée)"
     else:
-      etat_entree = f"Repli visé vers le bas ({formater_prix(entree_ideale)})"
+      etat_entree = (
+          f"Attendre repli bas de bougie ({formater_prix(entree_ideale)})"
+      )
     return entree_ideale, etat_entree, tp1_bougie
 
-  candidats_hauts = [prix_v, float(opens_arr[-1])]
+  rebond_bougie = max(
+      ouverture_actuelle,
+      bas_bougie_actuelle + amp_bougie * facteur_repli,
+  )
+  candidats_hauts = [rebond_bougie, haut_bougie_actuelle]
   if fib_info["eq_50"] > prix_v:
     candidats_hauts.append(float(fib_info["eq_50"]))
   if fib_info["fib_618"] > prix_v:
@@ -1566,7 +1688,6 @@ def calculer_entree_et_tp1_bougie(
     cible_haute = max(prix_v, stop_estime - marge_stop)
   entree_ideale = max(0.0001, cible_haute)
 
-  # TP1 : bas de bougie / creux proche avant que ça ne remonte
   cibles_bas = [
       x
       for x in [bas_bougie_actuelle, bas_bougies_3] + list(liq["ssl"])
@@ -1578,10 +1699,12 @@ def calculer_entree_et_tp1_bougie(
       else max(0.0001, entree_ideale - max(atr_g * 0.65, prix_v * 0.0025))
   )
 
-  if prix_v >= cible_haute - max(atr_g * 0.25, prix_v * 0.001):
-    etat_entree = "Zone haute atteinte (bon moment SELL)"
+  if prix_v >= entree_ideale - max(atr_g * 0.15, prix_v * 0.0008):
+    etat_entree = "Haut de bougie atteint (entrée SELL optimisée)"
   else:
-    etat_entree = f"Rebond visé vers le haut ({formater_prix(entree_ideale)})"
+    etat_entree = (
+        f"Attendre rebond haut de bougie ({formater_prix(entree_ideale)})"
+    )
   return entree_ideale, etat_entree, tp1_bougie
 
 
@@ -1591,49 +1714,55 @@ def construire_autres_opportunites(
     spread_val: float,
     liq: dict,
     est_hausse_principal: bool,
-    aj_auto: dict,
-    aligne_journee: bool,
 ) -> list[str]:
-  """Propose les autres opportunités détectées (même petits gains / rebonds / contre-retest)."""
   opp = []
   pas_court = max(atr_g * 0.45, prix_v * 0.0015)
 
-  # 1. Opportunité courte sur le sens opposé (petit rebond ou petit repli)
   if est_hausse_principal:
     cible_sell_court = max(0.0001, prix_v - pas_court)
     stop_sell_court = prix_v + pas_court * 0.9
-    gain_court_pct = max(0.02, (abs(prix_v - cible_sell_court) - spread_val * 0.2) / max(prix_v, 1e-9) * 100.0)
+    gain_court_pct = max(
+        0.02,
+        (abs(prix_v - cible_sell_court) - spread_val * 0.2)
+        / max(prix_v, 1e-9)
+        * 100.0,
+    )
     opp.append(
-        f"Petit SELL rapide (rebond/repli court) : entrée ~{formater_prix(prix_v)} →"
-        f" TP1 court {formater_prix(cible_sell_court)} (~{gain_court_pct:.2f}% mouvement,"
-        f" Stop {formater_prix(stop_sell_court)})"
+        f"Petit SELL rapide (rebond/repli court) : entrée ~{formater_prix(prix_v)}"
+        f" → TP1 court {formater_prix(cible_sell_court)} (~{gain_court_pct:.2f}%"
+        f" mouvement, Stop {formater_prix(stop_sell_court)})"
     )
   else:
     cible_buy_court = prix_v + pas_court
     stop_buy_court = max(0.0001, prix_v - pas_court * 0.9)
-    gain_court_pct = max(0.02, (abs(cible_buy_court - prix_v) - spread_val * 0.2) / max(prix_v, 1e-9) * 100.0)
+    gain_court_pct = max(
+        0.02,
+        (abs(cible_buy_court - prix_v) - spread_val * 0.2)
+        / max(prix_v, 1e-9)
+        * 100.0,
+    )
     opp.append(
         f"Petit BUY rapide (rebond court) : entrée ~{formater_prix(prix_v)} →"
-        f" TP1 court {formater_prix(cible_buy_court)} (~{gain_court_pct:.2f}% mouvement,"
-        f" Stop {formater_prix(stop_buy_court)})"
+        f" TP1 court {formater_prix(cible_buy_court)} (~{gain_court_pct:.2f}%"
+        f" mouvement, Stop {formater_prix(stop_buy_court)})"
     )
 
-  # 2. Opportunité sur zone clé (OB / FVG / Fib)
   fib = liq["fib_info"]
   if liq["obs"].get("demand"):
     d_z = liq["obs"]["demand"]
     opp.append(
-        f"Zone {d_z['label']} ({formater_prix(d_z['bas'])} - {formater_prix(d_z['haut'])}) :"
+        f"Zone {d_z['label']}"
+        f" ({formater_prix(d_z['bas'])} - {formater_prix(d_z['haut'])}) :"
         f" réaction acheteuse potentielle vers 0.5 ({formater_prix(fib['eq_50'])})"
     )
   elif liq["obs"].get("supply"):
     s_z = liq["obs"]["supply"]
     opp.append(
-        f"Zone {s_z['label']} ({formater_prix(s_z['bas'])} - {formater_prix(s_z['haut'])}) :"
+        f"Zone {s_z['label']}"
+        f" ({formater_prix(s_z['bas'])} - {formater_prix(s_z['haut'])}) :"
         f" réaction vendeuse potentielle vers {formater_prix(fib['fib_618'])}"
     )
 
-  # 3. Opportunité sur le VWAP
   vwap_v = float(liq["vwap"])
   opp.append(
       f"Pivot VWAP ({formater_prix(vwap_v)}) : {liq['vwap_info']['note_vwap']}"
@@ -1783,7 +1912,9 @@ def calculer_liquidite_et_structure(
       if n >= 4
       else abs(pente_2)
   )
-  ralentissement = bool(corps_moyen_3 < atr_v * 0.35 or abs(pente_2) < atr_v * 0.18)
+  ralentissement = bool(
+      corps_moyen_3 < atr_v * 0.35 or abs(pente_2) < atr_v * 0.18
+  )
 
   if smc["biais_structure"] is True and score_hausse >= score_baisse:
     sens_cible = True
@@ -2231,42 +2362,40 @@ def calculer_actif_auto(
       df_calc_out,
       marge_bonus=float(aj_auto["marge_entree_bonus"]),
   )
+  mult_tp1_effectif = float(
+      np.clip(1.0 + float(aj_auto.get("mult_tp1_bonus", 0.0)), 0.55, 1.35)
+  )
+  tp1_bougie_calc = (
+      entree_calc + (tp1_bougie_calc - entree_calc) * mult_tp1_effectif
+  )
 
   if plan_existant is not None:
     est_h_prev = bool(plan_existant["est_hausse"])
     if est_h_prev:
       tp1_atteint_plan = (
-          prix_v >= plan_existant["tp1"]
-          or haut_rapide >= plan_existant["tp1"]
+          prix_v >= plan_existant["tp1"] or haut_rapide >= plan_existant["tp1"]
       )
       tp2_atteint_plan = (
-          prix_v >= plan_existant["tp2"]
-          or haut_rapide >= plan_existant["tp2"]
+          prix_v >= plan_existant["tp2"] or haut_rapide >= plan_existant["tp2"]
       )
       tp3_franchi_plan = (
-          prix_v >= plan_existant["tp3"]
-          or haut_rapide >= plan_existant["tp3"]
+          prix_v >= plan_existant["tp3"] or haut_rapide >= plan_existant["tp3"]
       )
       stop_touche_plan = (
-          prix_v <= plan_existant["stop"]
-          or bas_rapide <= plan_existant["stop"]
+          prix_v <= plan_existant["stop"] or bas_rapide <= plan_existant["stop"]
       )
     else:
       tp1_atteint_plan = (
-          prix_v <= plan_existant["tp1"]
-          or bas_rapide <= plan_existant["tp1"]
+          prix_v <= plan_existant["tp1"] or bas_rapide <= plan_existant["tp1"]
       )
       tp2_atteint_plan = (
-          prix_v <= plan_existant["tp2"]
-          or bas_rapide <= plan_existant["tp2"]
+          prix_v <= plan_existant["tp2"] or bas_rapide <= plan_existant["tp2"]
       )
       tp3_franchi_plan = (
-          prix_v <= plan_existant["tp3"]
-          or bas_rapide <= plan_existant["tp3"]
+          prix_v <= plan_existant["tp3"] or bas_rapide <= plan_existant["tp3"]
       )
       stop_touche_plan = (
-          prix_v >= plan_existant["stop"]
-          or haut_rapide >= plan_existant["stop"]
+          prix_v >= plan_existant["stop"] or haut_rapide >= plan_existant["stop"]
       )
 
     retour_dans_sens_prevu = (
@@ -2441,12 +2570,20 @@ def calculer_actif_auto(
       aj_auto=suivi_virtuel,
   )
 
+  seuil_conf_requis = 4 + int(
+      suivi_virtuel.get("seuil_confirmation_bonus", 0)
+  )
   deux_facteurs_ok = (
-      (hausse_b and liq["score_hausse"] >= 4)
-      or ((not hausse_b) and liq["score_baisse"] >= 4)
+      (hausse_b and liq["score_hausse"] >= seuil_conf_requis)
+      or ((not hausse_b) and liq["score_baisse"] >= seuil_conf_requis)
   ) and (not liq["compression_active"])
   signal_confirme = bool(
-      trois_validees or liq["retournement_rapide"] or deux_facteurs_ok
+      trois_validees
+      or (
+          liq["retournement_rapide"]
+          and int(suivi_virtuel.get("seuil_confirmation_bonus", 0)) <= 1
+      )
+      or deux_facteurs_ok
   )
   statut_confirmation = (
       "SIGNAL CONFIRMÉ (2+ FACTEURS)"
@@ -2568,8 +2705,6 @@ def calculer_actif_auto(
       spread_val=spread_val,
       liq=liq,
       est_hausse_principal=hausse_b,
-      aj_auto=suivi_virtuel,
-      aligne_journee=aligne_journee,
   )
 
   risque_v = reservoir * (risque_pct / 100.0)
@@ -2761,7 +2896,10 @@ def afficher_chiffres_live() -> dict:
   )
 
   resume_double = []
-  for sym_double, lib_double in [("GC=F", "Or (GC=F)"), ("BTC-USD", "BTC (BTC-USD)")]:
+  for sym_double, lib_double in [
+      ("GC=F", "Or (GC=F)"),
+      ("BTC-USD", "BTC (BTC-USD)"),
+  ]:
     calc_d = tous_calculs.get(sym_double)
     if calc_d is not None:
       sv_d = calc_d["suivi_virtuel"]
@@ -2772,20 +2910,31 @@ def afficher_chiffres_live() -> dict:
           if calc_d["offset_repere"] != 0.0
           else "Yahoo décalé"
       )
+      stop_b = float(sv_d.get("mult_stop_bonus", 0.0))
+      tp1_b = float(sv_d.get("mult_tp1_bonus", 0.0))
+      ent_b = float(sv_d.get("marge_entree_bonus", 0.0))
+      conf_b = int(sv_d.get("seuil_confirmation_bonus", 0))
       resume_double.append(
           f"<b>{lib_double}</b> [{mode_d}] : {sv_d['statut']} (Bilan"
           f" {sv_d['wins']}W/{sv_d['losses']}L | Essais {bt_d['tp1_pct']}% TP1"
           f" | Entrée {pr_d['p_entree']}% • TP1 {pr_d['p_tp1']}% • TP2"
           f" {pr_d['p_tp2']}% • TP3 {pr_d['p_tp3']}% • Stop {pr_d['p_stop']}%)"
+          f"<br/><span style='font-size:0.84rem;color:#93c5fd;'>"
+          f"Réglages auto {lib_double} → "
+          f"<code>mult_stop_bonus</code>: <b>{stop_b:+.2f}</b> | "
+          f"<code>mult_tp1_bonus</code>: <b>{tp1_b:+.2f}</b> | "
+          f"<code>marge_entree_bonus</code>: <b>{ent_b:+.2f}</b> | "
+          f"<code>seuil_confirmation_bonus</code>: <b>{conf_b:+d}</b>"
+          f"</span>"
       )
-  resume_double_html = " &nbsp;|&nbsp; ".join(resume_double)
+  resume_double_html = "<br/>".join(resume_double)
 
   st.markdown(
       f"""
       <div class="box-dual">
         🗓️ <b>Ce que voit la Journée (1d) :</b> {j_info['sens_txt']} — Structure : <b>{j_info['structure']}</b> | Cycle : <b>{j_info['phase']}</b> | Repère : <b>{j_info['evenement']}</b><br/>
         ⏱️ <b>Ce que tu vois à l'heure ({horizon_choix} / {cible_courante['source_chiffres_txt']}) :</b> <b>{cible_courante['alignement_txt']}</b> — Zone : <b>{liq_info['fib_info']['position_txt']}</b> (0.5 : {formater_prix(liq_info['fib_info']['eq_50'])} | 0.618 : {formater_prix(liq_info['fib_info']['fib_618'])} | 0.786 : {formater_prix(liq_info['fib_info']['fib_786'])})<br/>
-        🤖 <b>Apprentissage & essais Or & BTC :</b> {resume_double_html}<br/>
+        🤖 <b>Apprentissage & essais Or & BTC :</b><br/>{resume_double_html}<br/>
         🔧 <b>Dernier ajustement ({actif_cible}) :</b> <i>{sv['dernier_ajustement']}</i>
       </div>
       """,
@@ -2801,7 +2950,10 @@ def afficher_chiffres_live() -> dict:
         """,
         unsafe_allow_html=True,
     )
-  elif cible_courante["recalibre_apres_stop"] or cible_courante["invalidation_proche"]:
+  elif (
+      cible_courante["recalibre_apres_stop"]
+      or cible_courante["invalidation_proche"]
+  ):
     st.markdown(
         f"""
         <div class="box-inv-warn">
@@ -3027,10 +3179,18 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   if afficher_essais_graph and bt_info.get("marqueurs"):
     mx_ok = [m["x"] for m in bt_info["marqueurs"] if "✓" in m["issue"]]
     my_ok = [m["y"] for m in bt_info["marqueurs"] if "✓" in m["issue"]]
-    mt_ok = [f"{m['sens']} → {m['issue']}" for m in bt_info["marqueurs"] if "✓" in m["issue"]]
+    mt_ok = [
+        f"{m['sens']} → {m['issue']}"
+        for m in bt_info["marqueurs"]
+        if "✓" in m["issue"]
+    ]
     mx_ko = [m["x"] for m in bt_info["marqueurs"] if "✓" not in m["issue"]]
     my_ko = [m["y"] for m in bt_info["marqueurs"] if "✓" not in m["issue"]]
-    mt_ko = [f"{m['sens']} → {m['issue']}" for m in bt_info["marqueurs"] if "✓" not in m["issue"]]
+    mt_ko = [
+        f"{m['sens']} → {m['issue']}"
+        for m in bt_info["marqueurs"]
+        if "✓" not in m["issue"]
+    ]
 
     if mx_ok:
       fig.add_trace(
@@ -3569,7 +3729,10 @@ else:
 donnees_graph = st.session_state.dernier_calcul_actif.get(actif_cible)
 if donnees_graph is None:
   donnees_graph = calculer_actif_auto(
-      actif_cible, float(spread_points), contexte_catalyseur, mode_lecture_journee
+      actif_cible,
+      float(spread_points),
+      contexte_catalyseur,
+      mode_lecture_journee,
   )
 if donnees_graph is not None:
   afficher_graphique_seul(donnees_graph)
