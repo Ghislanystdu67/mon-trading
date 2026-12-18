@@ -481,9 +481,9 @@ def charger_donnees(
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
 
 
-def obtenir_ajustement_auto(cle_plan: str) -> dict:
-  if cle_plan not in st.session_state.ajustements_auto:
-    st.session_state.ajustements_auto[cle_plan] = {
+def obtenir_ajustement_auto(cle_mem: str) -> dict:
+  if cle_mem not in st.session_state.ajustements_auto:
+    st.session_state.ajustements_auto[cle_mem] = {
         "mult_stop_bonus": 0.0,
         "mult_tp1_bonus": 0.0,
         "seuil_confirmation_bonus": 0,
@@ -502,19 +502,18 @@ def obtenir_ajustement_auto(cle_plan: str) -> dict:
         "dernier_ajustement": "Apprentissage continu actif (Yahoo + repère XTB)",
     }
   else:
-    aj_ex = st.session_state.ajustements_auto[cle_plan]
+    aj_ex = st.session_state.ajustements_auto[cle_mem]
     aj_ex.setdefault("mult_tp1_bonus", 0.0)
     aj_ex.setdefault("seuil_confirmation_bonus", 0)
     aj_ex.setdefault("marge_entree_bonus", 0.0)
     aj_ex.setdefault("repli_ok", 0)
     aj_ex.setdefault("repli_ko", 0)
-  return st.session_state.ajustements_auto[cle_plan]
+  return st.session_state.ajustements_auto[cle_mem]
 
 
 def executer_essais_historiques(
-    cle_plan: str, df_graph: pd.DataFrame, mult_stop_base: float
+    cle_mem: str, df_graph: pd.DataFrame, mult_stop_base: float
 ) -> dict:
-  """Simule des essais passés sur les bougies historiques et adapte Entrée, Stop, TP1 et confirmation."""
   if df_graph is None or len(df_graph) < 25:
     return {
         "essais": 0,
@@ -523,7 +522,7 @@ def executer_essais_historiques(
         "marqueurs": [],
     }
 
-  cle_bt = f"{cle_plan}|{len(df_graph)}|{str(df_graph.index[-1])}"
+  cle_bt = f"{cle_mem}|{len(df_graph)}|{str(df_graph.index[-1])}"
   if cle_bt in st.session_state.backtest_cache:
     return st.session_state.backtest_cache[cle_bt]
 
@@ -533,7 +532,7 @@ def executer_essais_historiques(
   closes = df_graph["Close"].to_numpy(dtype=float)
   idx_arr = df_graph.index
 
-  aj = obtenir_ajustement_auto(cle_plan)
+  aj = obtenir_ajustement_auto(cle_mem)
   mult_tp1_courant = float(
       np.clip(1.0 + float(aj.get("mult_tp1_bonus", 0.0)), 0.55, 1.35)
   )
@@ -660,8 +659,8 @@ def executer_essais_historiques(
 
 def evaluer_et_suivre_repli(
     cle_plan: str,
+    cle_mem: str,
     symbole: str,
-    horizon_txt: str,
     est_hausse: bool,
     prix_v: float,
     haut_rapide: float,
@@ -673,7 +672,6 @@ def evaluer_et_suivre_repli(
     df_calc: pd.DataFrame,
     aj: dict,
 ) -> dict:
-  """Calcule une cible de repli/descente réaliste, la remonte si trop basse, vérifie si le marché y va et logue le résultat."""
   fib_info = liq["fib_info"]
   obs = liq["obs"]
   vwap_v = float(liq["vwap"])
@@ -793,7 +791,8 @@ def evaluer_et_suivre_repli(
         stop_v - abs(stop_v - cible_repli) * 0.20, cible_repli
     )
 
-  etat_mem = st.session_state.get(f"suivi_repli_{cle_plan}")
+  cle_repli = f"suivi_repli_{cle_plan}"
+  etat_mem = st.session_state.get(cle_repli)
   if (
       etat_mem is None
       or etat_mem.get("est_hausse") != est_hausse
@@ -806,7 +805,7 @@ def evaluer_et_suivre_repli(
         "tp1": repli_tp1,
         "statut": "EN COURS (SURVEILLÉ)",
     }
-    st.session_state[f"suivi_repli_{cle_plan}"] = etat_mem
+    st.session_state[cle_repli] = etat_mem
 
   cible_suivie = float(etat_mem["cible"])
   stop_suivi = float(etat_mem["stop"])
@@ -1161,6 +1160,7 @@ def calculer_probabilites_paliers(
 
 def mettre_a_jour_trade_virtuel(
     cle_plan: str,
+    cle_mem: str,
     symbole: str,
     horizon_txt: str,
     est_hausse: bool,
@@ -1174,7 +1174,7 @@ def mettre_a_jour_trade_virtuel(
     bas_rapide: float,
     offset_repere: float,
 ) -> dict:
-  aj = obtenir_ajustement_auto(cle_plan)
+  aj = obtenir_ajustement_auto(cle_mem)
   tv = st.session_state.trades_virtuels.get(cle_plan)
   source_flux = (
       f"Repère XTB ({offset_repere:+.4f})"
@@ -1862,12 +1862,13 @@ def calculer_entree_et_tp1_bougie(
     dist_s: float,
     df_ref: pd.DataFrame,
     marge_bonus: float = 0.0,
+    mode_scalp_5m: bool = False,
 ) -> tuple[float, str, float]:
-  """Positionne l'entrée au début/repli de bougie pour maximiser le gain, et TP1 au sommet/creux."""
   fib_info = liq["fib_info"]
   obs = liq["obs"]
+  mult_marge = 0.35 if mode_scalp_5m else 0.45
   marge_stop = max(
-      atr_g * (0.45 + marge_bonus), dist_s * 0.35, prix_v * 0.0015
+      atr_g * (mult_marge + marge_bonus), dist_s * 0.35, prix_v * 0.0012
   )
 
   facteur_repli = float(np.clip(0.35 + marge_bonus, 0.15, 0.85))
@@ -1926,12 +1927,12 @@ def calculer_entree_et_tp1_bougie(
     cibles_haut = [
         x
         for x in [haut_bougie_actuelle, haut_bougies_3] + list(liq["bsl"])
-        if float(x) > entree_ideale + max(atr_g * 0.25, prix_v * 0.0012)
+        if float(x) > entree_ideale + max(atr_g * 0.22, prix_v * 0.0010)
     ]
     tp1_bougie = (
         min(cibles_haut)
         if cibles_haut
-        else entree_ideale + max(atr_g * 0.65, prix_v * 0.0025)
+        else entree_ideale + max(atr_g * 0.65, prix_v * 0.0022)
     )
 
     if prix_v <= entree_ideale + max(atr_g * 0.15, prix_v * 0.0008):
@@ -1965,12 +1966,12 @@ def calculer_entree_et_tp1_bougie(
   cibles_bas = [
       x
       for x in [bas_bougie_actuelle, bas_bougies_3] + list(liq["ssl"])
-      if float(x) < entree_ideale - max(atr_g * 0.25, prix_v * 0.0012)
+      if float(x) < entree_ideale - max(atr_g * 0.22, prix_v * 0.0010)
   ]
   tp1_bougie = (
       max(0.0001, max(cibles_bas))
       if cibles_bas
-      else max(0.0001, entree_ideale - max(atr_g * 0.65, prix_v * 0.0025))
+      else max(0.0001, entree_ideale - max(atr_g * 0.65, prix_v * 0.0022))
   )
 
   if prix_v >= entree_ideale - max(atr_g * 0.15, prix_v * 0.0008):
@@ -2233,6 +2234,11 @@ def calculer_liquidite_et_structure(
 
 config_horizon = {
     "1h (moyen)": {"periode": "2mo", "intervalle": "1h", "mult_stop": 1.15},
+    "5m (scalp XTB)": {
+        "periode": "5d",
+        "intervalle": "5m",
+        "mult_stop": 1.00,
+    },
     "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 1.05},
     "1d (journalier)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.25},
 }
@@ -2287,11 +2293,17 @@ mode_lecture_journee = st.sidebar.selectbox(
 )
 
 horizon_choix = st.sidebar.selectbox(
-    "Bougies graphique ('à l'heure')",
-    options=["1h (moyen)", "15m (rapide)", "1d (journalier)"],
+    "Bougies graphique ('à l'heure' / 5m)",
+    options=[
+        "1h (moyen)",
+        "5m (scalp XTB)",
+        "15m (rapide)",
+        "1d (journalier)",
+    ],
     index=0,
 )
 cfg = config_horizon[horizon_choix]
+mode_scalp_5m = cfg["intervalle"] == "5m"
 
 chiffres_choix = st.sidebar.selectbox(
     "Bougies chiffres (1m / 5m)",
@@ -2358,7 +2370,10 @@ if col_r1.button("Caler repère"):
     st.session_state.ecarts_reperes[actif_cible] = float(
         prix_repere_saisi - prix_brut_repere
     )
-    st.session_state.plans_actifs.pop(f"{actif_cible}|{cfg['intervalle']}", None)
+    for k in [
+        k for k in st.session_state.plans_actifs if k.startswith(f"{actif_cible}|")
+    ]:
+      st.session_state.plans_actifs.pop(k, None)
     st.session_state.dernier_calcul_actif.pop(actif_cible, None)
     st.rerun()
 if col_r2.button("Reset repère"):
@@ -2366,7 +2381,10 @@ if col_r2.button("Reset repère"):
   st.session_state[cle_input_repere] = float(
       round(prix_brut_repere, 4) if prix_brut_repere > 0 else 0.0
   )
-  st.session_state.plans_actifs.pop(f"{actif_cible}|{cfg['intervalle']}", None)
+  for k in [
+      k for k in st.session_state.plans_actifs if k.startswith(f"{actif_cible}|")
+  ]:
+    st.session_state.plans_actifs.pop(k, None)
   st.session_state.dernier_calcul_actif.pop(actif_cible, None)
   st.rerun()
 
@@ -2555,9 +2573,14 @@ def calculer_actif_auto(
       cle_maj_prix, heure_paris_maintenant()
   )
 
-  cle_plan = f"{symbole}|{cfg['intervalle']}"
-  aj_auto = obtenir_ajustement_auto(cle_plan)
-  bt_info = executer_essais_historiques(cle_plan, df_graph_out, cfg["mult_stop"])
+  # Clé mémoire globale par actif + horizon (pour l'apprentissage),
+  # et clé de plan incluant le calage XTB pour éviter de garder un vieux TP2/TP3 décalé.
+  cle_mem = f"{symbole}|{cfg['intervalle']}"
+  offset_bucket = round(offset_repere, 2)
+  cle_plan = f"{symbole}|{cfg['intervalle']}|xtb:{offset_bucket}"
+
+  aj_auto = obtenir_ajustement_auto(cle_mem)
+  bt_info = executer_essais_historiques(cle_mem, df_graph_out, cfg["mult_stop"])
 
   plan_existant = st.session_state.plans_actifs.get(cle_plan)
   sens_prec = (
@@ -2605,15 +2628,17 @@ def calculer_actif_auto(
   mult_stop_effectif = max(
       0.5, cfg["mult_stop"] + float(aj_auto["mult_stop_bonus"])
   )
-  dist_s = max(atr_g * mult_stop_effectif, prix_v * 0.003)
-  pas_secours = max(atr_g * 0.85, prix_v * 0.004)
+  dist_s = max(atr_g * mult_stop_effectif, prix_v * 0.0025)
+  pas_secours = max(atr_g * (0.65 if mode_scalp_5m else 0.85), prix_v * 0.003)
 
   tp1_atteint_plan = False
   tp2_atteint_plan = False
   tp3_franchi_plan = False
   stop_touche_plan = False
   recalibre_apres_stop = False
-  note_paliers = f"Plan aligné {cfg['intervalle']} (TP1 sur haut/bas de bougie)"
+  note_paliers = (
+      f"Plan fluide XTB {cfg['intervalle']} (TP1 sur haut/bas de bougie)"
+  )
 
   haut_rapide = float(df_calc_out["High"].iloc[-3:].max())
   bas_rapide = float(df_calc_out["Low"].iloc[-3:].min())
@@ -2627,6 +2652,7 @@ def calculer_actif_auto(
       dist_s,
       df_calc_out,
       marge_bonus=float(aj_auto["marge_entree_bonus"]),
+      mode_scalp_5m=mode_scalp_5m,
   )
   mult_tp1_effectif = float(
       np.clip(1.0 + float(aj_auto.get("mult_tp1_bonus", 0.0)), 0.55, 1.35)
@@ -2682,23 +2708,17 @@ def calculer_actif_auto(
         stop_v = max(
             0.0001, base_bas - max(atr_g * 0.55, pas_secours * 0.4)
         )
-        tp1_v = max(tp1_bougie_calc, entree_v + pas_secours * 0.6)
-        tp2_v = max(tp1_v + pas_secours * 0.8, plan_existant["tp2"], bsl[1])
-        tp3_v = max(tp2_v + pas_secours * 0.8, plan_existant["tp3"], bsl[2])
+        tp1_v = max(tp1_bougie_calc, entree_v + pas_secours * 0.55)
+        tp2_v = max(tp1_v + pas_secours * 0.65, bsl[1])
+        tp3_v = max(tp2_v + pas_secours * 0.65, bsl[2])
         lim_v = tp1_v
         direction_txt = "SCÉNARIO BUY RECALIBRÉ (APRÈS STOP) → ACHETER"
       else:
         base_haut = max(liq["plus_haut_8"], plan_existant["stop"])
         stop_v = base_haut + max(atr_g * 0.55, pas_secours * 0.4)
-        tp1_v = max(0.0001, min(tp1_bougie_calc, entree_v - pas_secours * 0.6))
-        tp2_v = max(
-            0.0001,
-            min(tp1_v - pas_secours * 0.8, plan_existant["tp2"], ssl[1]),
-        )
-        tp3_v = max(
-            0.0001,
-            min(tp2_v - pas_secours * 0.8, plan_existant["tp3"], ssl[2]),
-        )
+        tp1_v = max(0.0001, min(tp1_bougie_calc, entree_v - pas_secours * 0.55))
+        tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.65, ssl[1]))
+        tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.65, ssl[2]))
         lim_v = tp1_v
         direction_txt = "SCÉNARIO SELL RECALIBRÉ (APRÈS STOP) → VENDRE"
       note_paliers = (
@@ -2709,7 +2729,19 @@ def calculer_actif_auto(
       entree_v = entree_calc
       tp1_v = tp1_bougie_calc if not tp1_atteint_plan else plan_existant["tp1"]
       lim_v = tp1_v
-      stop_v = plan_existant["stop"]
+      # Stop fluide : on le suit s'il s'éloigne en sécurité (trailing léger après TP1)
+      if hausse_b:
+        stop_v = (
+            max(plan_existant["stop"], entree_v - dist_s * 0.85)
+            if tp1_atteint_plan
+            else plan_existant["stop"]
+        )
+      else:
+        stop_v = (
+            min(plan_existant["stop"], entree_v + dist_s * 0.85)
+            if tp1_atteint_plan
+            else plan_existant["stop"]
+        )
       direction_txt = plan_existant["direction"]
 
       if tp1_atteint_plan:
@@ -2752,21 +2784,26 @@ def calculer_actif_auto(
             else "TP1 validé ✓ → poussée active : TP2/TP3 étendus"
         )
       else:
-        tp2_v = plan_existant["tp2"]
-        tp3_v = plan_existant["tp3"]
+        # Recalibrage fluide de TP2/TP3 si le marché a déjà dépassé l'ancien TP2
+        if hausse_b:
+          tp2_v = max(tp1_v + pas_secours * 0.65, bsl[1])
+          tp3_v = max(tp2_v + pas_secours * 0.65, bsl[2])
+        else:
+          tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.65, ssl[1]))
+          tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.65, ssl[2]))
     else:
       entree_v = entree_calc
       if hausse_b:
         tp1_v = tp1_bougie_calc
-        tp2_v = max(tp1_v + pas_secours * 0.8, bsl[1])
-        tp3_v = max(tp2_v + pas_secours * 0.8, bsl[2])
+        tp2_v = max(tp1_v + pas_secours * 0.65, bsl[1])
+        tp3_v = max(tp2_v + pas_secours * 0.65, bsl[2])
         lim_v = tp1_v
         stop_v = max(0.0001, entree_v - dist_s)
         direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
       else:
         tp1_v = tp1_bougie_calc
-        tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.8, ssl[1]))
-        tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.8, ssl[2]))
+        tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.65, ssl[1]))
+        tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.65, ssl[2]))
         lim_v = tp1_v
         stop_v = entree_v + dist_s
         direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
@@ -2774,15 +2811,15 @@ def calculer_actif_auto(
     entree_v = entree_calc
     if hausse_b:
       tp1_v = tp1_bougie_calc
-      tp2_v = max(tp1_v + pas_secours * 0.8, bsl[1])
-      tp3_v = max(tp2_v + pas_secours * 0.8, bsl[2])
+      tp2_v = max(tp1_v + pas_secours * 0.65, bsl[1])
+      tp3_v = max(tp2_v + pas_secours * 0.65, bsl[2])
       lim_v = tp1_v
       stop_v = max(0.0001, entree_v - dist_s)
       direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
     else:
       tp1_v = tp1_bougie_calc
-      tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.8, ssl[1]))
-      tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.8, ssl[2]))
+      tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.65, ssl[1]))
+      tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.65, ssl[2]))
       lim_v = tp1_v
       stop_v = entree_v + dist_s
       direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
@@ -2807,6 +2844,7 @@ def calculer_actif_auto(
 
   suivi_virtuel = mettre_a_jour_trade_virtuel(
       cle_plan=cle_plan,
+      cle_mem=cle_mem,
       symbole=symbole,
       horizon_txt=cfg["intervalle"],
       est_hausse=hausse_b,
@@ -2823,8 +2861,8 @@ def calculer_actif_auto(
 
   repli_info = evaluer_et_suivre_repli(
       cle_plan=cle_plan,
+      cle_mem=cle_mem,
       symbole=symbole,
-      horizon_txt=cfg["intervalle"],
       est_hausse=hausse_b,
       prix_v=prix_v,
       haut_rapide=haut_rapide,
