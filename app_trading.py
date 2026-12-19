@@ -8,10 +8,72 @@ import pandas as pd
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 import streamlit as st
-from ta.momentum import RSIIndicator
-from ta.trend import EMAIndicator
-from ta.volatility import AverageTrueRange
 import yfinance as yf
+
+
+# --- Indicateurs techniques intégrés (remplacent la bibliothèque externe `ta`) ---
+class EMAIndicator:
+  """Moyenne mobile exponentielle (span = window, comme `ta`)."""
+
+  def __init__(self, close: pd.Series, window: int = 14):
+    self._close = pd.to_numeric(close, errors="coerce")
+    self._window = max(1, int(window))
+
+  def ema_indicator(self) -> pd.Series:
+    return self._close.ewm(
+        span=self._window, min_periods=self._window, adjust=False
+    ).mean()
+
+
+class RSIIndicator:
+  """RSI de Wilder (lissage alpha = 1/window)."""
+
+  def __init__(self, close: pd.Series, window: int = 14):
+    self._close = pd.to_numeric(close, errors="coerce")
+    self._window = max(1, int(window))
+
+  def rsi(self) -> pd.Series:
+    diff = self._close.diff(1)
+    haut = diff.where(diff > 0, 0.0)
+    bas = (-diff).where(diff < 0, 0.0)
+    alpha = 1.0 / self._window
+    m_haut = haut.ewm(alpha=alpha, min_periods=self._window, adjust=False).mean()
+    m_bas = bas.ewm(alpha=alpha, min_periods=self._window, adjust=False).mean()
+    total = (m_haut + m_bas).replace(0, np.nan)
+    rsi = 100.0 * m_haut / total
+    return rsi.fillna(50.0).where(m_haut.notna(), np.nan)
+
+
+class AverageTrueRange:
+  """ATR de Wilder (amorcé par la moyenne simple des `window` premiers TR)."""
+
+  def __init__(
+      self,
+      high: pd.Series,
+      low: pd.Series,
+      close: pd.Series,
+      window: int = 14,
+  ):
+    self._high = pd.to_numeric(high, errors="coerce")
+    self._low = pd.to_numeric(low, errors="coerce")
+    self._close = pd.to_numeric(close, errors="coerce")
+    self._window = max(1, int(window))
+
+  def average_true_range(self) -> pd.Series:
+    n = len(self._close)
+    w = self._window
+    out = np.full(n, np.nan, dtype=float)
+    if n < w:
+      return pd.Series(out, index=self._close.index)
+    prev = self._close.shift(1).fillna(self._close.mean())
+    tr = (
+        pd.concat([self._high, prev], axis=1).max(axis=1)
+        - pd.concat([self._low, prev], axis=1).min(axis=1)
+    ).to_numpy(dtype=float)
+    out[w - 1] = np.nanmean(tr[:w])
+    for i in range(w, n):
+      out[i] = (out[i - 1] * (w - 1) + tr[i]) / w
+    return pd.Series(out, index=self._close.index)
 
 PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
