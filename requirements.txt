@@ -1,7 +1,8 @@
 streamlit
-yfinance
-pandas
 numpy
-ta
+pandas
 plotly
+yfinance
 requests
+Pillow
+streamlit-autorefresh
