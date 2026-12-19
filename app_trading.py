@@ -1,754 +1,3187 @@
-from __future__ import annotations
-
-# Les dépendances sont installées par requirements.txt (pas pendant le démarrage).
-
-import json
-import logging
 from datetime import datetime, time
+import json
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
-import streamlit as st
-import yfinance as yf
 from plotly.subplots import make_subplots
+import streamlit as st
+from ta.momentum import RSIIndicator
+from ta.trend import EMAIndicator
+from ta.volatility import AverageTrueRange
+import yfinance as yf
 
-try:
-    from streamlit_autorefresh import st_autorefresh
-except ImportError:
-    st_autorefresh = None
-
-try:
-    from PIL import Image
-except ImportError:
-    Image = None
-
-
-# =============================================================================
-# CONFIGURATION
-# =============================================================================
-
-APP_DIR = Path(__file__).resolve().parent
-MEMORY_FILE = APP_DIR / "memoire_trading_auto.json"
 PARIS_TZ = ZoneInfo("Europe/Paris")
-LOGGER = logging.getLogger("trading_live")
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-
-ASSETS = {
-    "Or (Gold)": "GC=F",
-    "Bitcoin": "BTC-USD",
-    "Pétrole Brent": "BZ=F",
-}
-HORIZONS = {
-    "Scalp 5 minutes": {"period": "5d", "interval": "5m", "bars": 180},
-    "Intraday 1 heure": {"period": "60d", "interval": "1h", "bars": 240},
-}
-DEFAULTS = {
-    "risk_pct": 1.0,
-    "atr_stop": 1.5,
-    "rr_tp1": 1.0,
-    "rr_tp2": 2.0,
-    "min_score": 4,
-    "refresh_seconds": 15,
-    "capital": 1000.0,
-}
+FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
 
 st.set_page_config(
-    page_title="Trading Live Pro H24",
+    page_title="Trading Live H24 — BTC, Or & Pétrole",
     page_icon="📊",
     layout="wide",
-    initial_sidebar_state="expanded",
 )
 
 st.markdown(
     """
     <style>
-    .stApp {background:#0b1020;color:#e5e7eb}
-    section[data-testid="stSidebar"] {background:#111827}
-    .block-container {padding-top:1rem;padding-bottom:2rem}
-    div[data-testid="stMetric"] {background:#111a2e;border:1px solid #263653;padding:12px;border-radius:12px}
-    .signal-card {padding:14px;border-radius:12px;background:#111a2e;border:1px solid #263653}
-    .muted {color:#94a3b8;font-size:.88rem}
+      .stApp {
+        background-color: #0b0f17;
+        color: #f1f5f9;
+      }
+      section[data-testid="stSidebar"] {
+        background-color: #111827;
+        border-right: 1px solid #1f2937;
+      }
+      .block-container {
+        padding-top: 0.8rem;
+        padding-bottom: 2rem;
+      }
+      .box-signal {
+        background: #131b2e;
+        border: 1px solid #24324d;
+        border-radius: 14px;
+        padding: 12px 14px;
+        margin: 6px 0 12px 0;
+      }
+      .box-timing-go {
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid #10b981;
+        border-radius: 12px;
+        padding: 11px 14px;
+        margin: 8px 0 12px 0;
+        color: #d1fae5;
+        font-size: 0.92rem;
+      }
+      .box-timing-wait {
+        background: rgba(245, 158, 11, 0.14);
+        border: 1px solid #f59e0b;
+        border-radius: 12px;
+        padding: 11px 14px;
+        margin: 8px 0 12px 0;
+        color: #fef3c7;
+        font-size: 0.92rem;
+      }
+      .box-favori {
+        background: rgba(59, 130, 246, 0.14);
+        border: 1px solid #3b82f6;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        color: #dbeafe;
+        font-size: 0.92rem;
+      }
+      .box-opp {
+        background: #11192c;
+        border: 1px solid #2b3b5a;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        color: #e2e8f0;
+        font-size: 0.9rem;
+      }
+      .box-dual {
+        background: #10192b;
+        border: 1px solid #2a3d5e;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        font-size: 0.9rem;
+      }
+      .box-liq {
+        background: #0f172a;
+        border: 1px solid #1e293b;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        font-size: 0.9rem;
+      }
+      .box-closed {
+        background: rgba(239, 68, 68, 0.14);
+        border: 1px solid #ef4444;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 6px 0 10px 0;
+        color: #fca5a5;
+        font-weight: 600;
+      }
+      .box-open {
+        background: rgba(16, 185, 129, 0.12);
+        border: 1px solid #10b981;
+        border-radius: 12px;
+        padding: 8px 14px;
+        margin: 6px 0 10px 0;
+        color: #6ee7b7;
+        font-size: 0.9rem;
+      }
+      .box-inv-ok {
+        background: rgba(16, 185, 129, 0.14);
+        border: 1px solid #10b981;
+        border-radius: 12px;
+        padding: 11px 15px;
+        margin: 8px 0 12px 0;
+        color: #a7f3d0;
+        font-size: 0.94rem;
+      }
+      .box-inv-warn {
+        background: rgba(245, 158, 11, 0.20);
+        border: 2px solid #f59e0b;
+        border-radius: 12px;
+        padding: 12px 15px;
+        margin: 8px 0 12px 0;
+        color: #fef08a;
+        font-weight: 800;
+        font-size: 0.98rem;
+      }
+      .box-inv-hit {
+        background: rgba(239, 68, 68, 0.25);
+        border: 2px solid #ef4444;
+        border-radius: 12px;
+        padding: 12px 15px;
+        margin: 8px 0 12px 0;
+        color: #fecaca;
+        font-weight: 800;
+        font-size: 0.98rem;
+      }
+      .box-tp3-done {
+        background: rgba(59, 130, 246, 0.16);
+        border: 1px solid #60a5fa;
+        border-radius: 12px;
+        padding: 10px 14px;
+        margin: 8px 0 12px 0;
+        color: #93c5fd;
+        font-weight: 700;
+        font-size: 0.92rem;
+      }
+      .tag-up {
+        display: inline-block;
+        background: rgba(16, 185, 129, 0.2);
+        color: #34d399;
+        border: 1px solid #10b981;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.85rem;
+      }
+      .tag-down {
+        display: inline-block;
+        background: rgba(239, 68, 68, 0.2);
+        color: #f87171;
+        border: 1px solid #ef4444;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.85rem;
+      }
+      .tag-wait {
+        display: inline-block;
+        background: rgba(245, 158, 11, 0.18);
+        color: #fbbf24;
+        border: 1px solid #f59e0b;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.82rem;
+        margin-left: 6px;
+      }
+      .tag-ok {
+        display: inline-block;
+        background: rgba(16, 185, 129, 0.18);
+        color: #34d399;
+        border: 1px solid #10b981;
+        padding: 3px 10px;
+        border-radius: 999px;
+        font-weight: 700;
+        font-size: 0.82rem;
+        margin-left: 6px;
+      }
+      .chips {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        margin-top: 8px;
+      }
+      .chip {
+        background: #0b1220;
+        border: 1px solid #263554;
+        border-radius: 8px;
+        padding: 6px 10px;
+        font-size: 0.88rem;
+      }
+      .badge-vert {
+        color: #34d399;
+        font-weight: 700;
+      }
+      .badge-rouge {
+        color: #f87171;
+        font-weight: 700;
+      }
+      .table-lexique {
+        width: 100%;
+        border-collapse: collapse;
+        font-size: 0.9rem;
+      }
+      .table-lexique th, .table-lexique td {
+        border: 1px solid #1e293b;
+        padding: 8px 10px;
+        text-align: left;
+      }
+      .table-lexique th {
+        background-color: #131b2e;
+        color: #93c5fd;
+      }
+      .table-lexique tr:nth-child(even) {
+        background-color: #0f172a;
+      }
     </style>
     """,
     unsafe_allow_html=True,
 )
 
 
-# =============================================================================
-# PERSISTENCE
-# =============================================================================
-
-def load_memory() -> dict:
-    default = {"journal": [], "settings": {}}
+def charger_memoire_disque() -> dict:
+  if FICHIER_MEMOIRE.exists():
     try:
-        if MEMORY_FILE.exists():
-            data = json.loads(MEMORY_FILE.read_text(encoding="utf-8"))
-            if isinstance(data, dict):
-                journal = data.get("journal", [])
-                settings = data.get("settings", {})
-                default["journal"] = journal[-100:] if isinstance(journal, list) else []
-                default["settings"] = settings if isinstance(settings, dict) else {}
-    except (OSError, json.JSONDecodeError, TypeError) as exc:
-        LOGGER.warning("Impossible de lire la mémoire: %s", exc)
-    return default
-
-
-def save_memory() -> None:
-    payload = {
-        "journal": st.session_state.get("journal", [])[-100:],
-        "settings": st.session_state.get("settings", {}),
-    }
-    try:
-        temp = MEMORY_FILE.with_suffix(".tmp")
-        temp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
-        temp.replace(MEMORY_FILE)
-    except OSError as exc:
-        LOGGER.warning("Impossible de sauvegarder la mémoire: %s", exc)
-
-
-def init_state() -> None:
-    if "journal" not in st.session_state:
-        mem = load_memory()
-        st.session_state.journal = mem["journal"]
-        st.session_state.settings = mem["settings"]
-    if "last_analysis" not in st.session_state:
-        st.session_state.last_analysis = None
-
-
-def add_journal_entry(entry: dict) -> None:
-    st.session_state.journal.insert(0, entry)
-    st.session_state.journal = st.session_state.journal[:100]
-    save_memory()
-
-
-# =============================================================================
-# DATA
-# =============================================================================
-
-def market_status(symbol: str, now: datetime | None = None) -> tuple[str, str]:
-    now = now or datetime.now(PARIS_TZ)
-    if symbol.endswith("-USD"):
-        return "Ouvert", "Marché crypto généralement ouvert 24h/24, 7j/7."
-    if now.weekday() >= 5:
-        return "Fermé", "Les contrats or et pétrole sont généralement fermés le week-end."
-    if now.time() >= time(23, 0) or now.time() < time(0, 5):
-        return "Pause possible", "Une interruption quotidienne peut s'appliquer selon le contrat et le courtier."
-    return "Horaires de séance", "Vérifie les horaires exacts auprès de ton courtier."
-
-
-def normalize_yfinance_frame(df: pd.DataFrame) -> pd.DataFrame:
-    if df is None or df.empty:
-        return pd.DataFrame()
-    df = df.copy()
-    if isinstance(df.columns, pd.MultiIndex):
-        # yfinance peut renvoyer (Price, Ticker) ou (Ticker, Price).
-        wanted = {"Open", "High", "Low", "Close", "Volume"}
-        for level in range(df.columns.nlevels):
-            values = set(map(str, df.columns.get_level_values(level)))
-            if wanted.intersection(values):
-                df.columns = df.columns.get_level_values(level)
-                break
-    df.columns = [str(c).title() for c in df.columns]
-    required = ["Open", "High", "Low", "Close"]
-    if not set(required).issubset(df.columns):
-        return pd.DataFrame()
-    if "Volume" not in df.columns:
-        df["Volume"] = 0.0
-    for col in ["Open", "High", "Low", "Close", "Volume"]:
-        df[col] = pd.to_numeric(df[col], errors="coerce")
-    df = df.dropna(subset=required)
-    df = df[(df["Close"] > 0) & (df["High"] >= df["Low"])]
-    # Yahoo Finance renvoie normalement un DatetimeIndex. On sécurise aussi
-    # les cas où un fournisseur renverrait un index texte ou sans timezone.
-    try:
-        df.index = pd.to_datetime(df.index, errors="coerce")
-        df = df[~df.index.isna()]
-        if df.empty:
-            return pd.DataFrame()
-        if getattr(df.index, "tz", None) is None:
-            df.index = df.index.tz_localize("UTC")
-        df.index = df.index.tz_convert(PARIS_TZ)
-    except (TypeError, ValueError, AttributeError):
-        LOGGER.exception("Index temporel Yahoo Finance invalide")
-        return pd.DataFrame()
-    df = df[~df.index.duplicated(keep="last")].sort_index()
-    return df
-
-
-@st.cache_data(ttl=10, show_spinner=False)
-def download_market_data(symbol: str, period: str, interval: str) -> pd.DataFrame:
-    try:
-        raw = yf.download(
-            symbol,
-            period=period,
-            interval=interval,
-            progress=False,
-            auto_adjust=False,
-            threads=False,
-            prepost=False,
-        )
-        return normalize_yfinance_frame(raw)
-    except Exception as exc:
-        LOGGER.exception("Erreur Yahoo Finance pour %s: %s", symbol, exc)
-        return pd.DataFrame()
-
-
-def get_market_data(symbol: str, period: str, interval: str) -> pd.DataFrame:
-    return download_market_data(symbol, period, interval)
-
-
-# =============================================================================
-# INDICATORS AND MARKET STRUCTURE
-# =============================================================================
-
-def add_indicators(df: pd.DataFrame) -> pd.DataFrame:
-    out = df.copy()
-    close = out["Close"]
-    high, low = out["High"], out["Low"]
-
-    out["EMA9"] = close.ewm(span=9, adjust=False).mean()
-    out["EMA21"] = close.ewm(span=21, adjust=False).mean()
-    out["EMA50"] = close.ewm(span=50, adjust=False).mean()
-
-    delta = close.diff()
-    gain = delta.clip(lower=0).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
-    loss = (-delta.clip(upper=0)).ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
-    rs = gain / loss.replace(0, np.nan)
-    out["RSI"] = 100 - (100 / (1 + rs))
-    out["RSI"] = out["RSI"].fillna(50)
-
-    prev_close = close.shift(1)
-    tr = pd.concat(
-        [(high - low), (high - prev_close).abs(), (low - prev_close).abs()],
-        axis=1,
-    ).max(axis=1)
-    out["ATR"] = tr.ewm(alpha=1 / 14, adjust=False, min_periods=14).mean()
-
-    ema12 = close.ewm(span=12, adjust=False).mean()
-    ema26 = close.ewm(span=26, adjust=False).mean()
-    out["MACD"] = ema12 - ema26
-    out["MACD_SIGNAL"] = out["MACD"].ewm(span=9, adjust=False).mean()
-
-    typical = (high + low + close) / 3
-    vol = out["Volume"].clip(lower=0)
-    # VWAP réinitialisé chaque jour de marché.
-    day_key = pd.Index(out.index.date)
-    pv = typical * vol
-    cum_pv = pv.groupby(day_key).cumsum()
-    cum_vol = vol.groupby(day_key).cumsum().replace(0, np.nan)
-    out["VWAP"] = (cum_pv / cum_vol).fillna(typical)
-
-    out["VOL_SMA20"] = vol.rolling(20, min_periods=5).mean()
-    return out.replace([np.inf, -np.inf], np.nan)
-
-
-def find_market_structure(df: pd.DataFrame, lookback: int = 60) -> dict:
-    """Swing points confirmed by the following candle; avoids using an unconfirmed last pivot."""
-    if len(df) < 8:
-        return {"label": "Données insuffisantes", "bias": 0, "event": "Surveillance",
-                "swing_highs": [], "swing_lows": []}
-    start = max(2, len(df) - lookback)
-    highs = df["High"].to_numpy(dtype=float)
-    lows = df["Low"].to_numpy(dtype=float)
-    swing_highs, swing_lows = [], []
-    # i+1 must exist: pivot is only considered after confirmation.
-    for i in range(start, len(df) - 1):
-        if highs[i] > highs[i - 1] and highs[i] >= highs[i + 1]:
-            swing_highs.append((i, float(highs[i])))
-        if lows[i] < lows[i - 1] and lows[i] <= lows[i + 1]:
-            swing_lows.append((i, float(lows[i])))
-
-    label, bias, event = "Range / indéterminé", 0, "Surveillance"
-    if len(swing_highs) >= 2 and len(swing_lows) >= 2:
-        h_prev, h_last = swing_highs[-2][1], swing_highs[-1][1]
-        l_prev, l_last = swing_lows[-2][1], swing_lows[-1][1]
-        if h_last > h_prev and l_last > l_prev:
-            label, bias = "Haussière (HH / HL)", 1
-        elif h_last < h_prev and l_last < l_prev:
-            label, bias = "Baissière (LH / LL)", -1
-        else:
-            label = "Structure mixte"
-        last_close = float(df["Close"].iloc[-1])
-        last_atr = float(df["ATR"].iloc[-1]) if "ATR" in df and pd.notna(df["ATR"].iloc[-1]) else 0
-        if last_atr > 0 and swing_highs and swing_lows:
-            if last_close > swing_highs[-1][1] + 0.05 * last_atr:
-                event = "BOS haussier" if bias >= 0 else "CHoCH haussier"
-                bias = 1
-            elif last_close < swing_lows[-1][1] - 0.05 * last_atr:
-                event = "BOS baissier" if bias <= 0 else "CHoCH baissier"
-                bias = -1
-            else:
-                event = "Structure en cours"
-    return {
-        "label": label,
-        "bias": bias,
-        "event": event,
-        "swing_highs": swing_highs,
-        "swing_lows": swing_lows,
-    }
-
-
-def liquidity_levels(df: pd.DataFrame, structure: dict, price: float, atr: float) -> dict:
-    margin = max(atr * 0.2, price * 0.001)
-    highs = [v for _, v in structure["swing_highs"] if v > price + margin]
-    lows = [v for _, v in structure["swing_lows"] if v < price - margin]
-    return {
-        "bsl": sorted(set(highs))[:3],
-        "ssl": sorted(set(lows), reverse=True)[:3],
-    }
-
-
-# =============================================================================
-# SIGNAL ENGINE AND RISK MANAGEMENT
-# =============================================================================
-
-def analyze_market(df_raw: pd.DataFrame, min_score: int, atr_stop: float,
-                   rr_tp1: float, rr_tp2: float) -> dict:
-    if df_raw.empty or len(df_raw) < 55:
-        raise ValueError("Pas assez de bougies. Il en faut au moins 55 pour une analyse fiable.")
-
-    df = add_indicators(df_raw).dropna(subset=["EMA50", "ATR"])
-    if len(df) < 5:
-        raise ValueError("Indicateurs indisponibles sur cette période.")
-
-    last = df.iloc[-1]
-    prev = df.iloc[-2]
-    price = float(last["Close"])
-    atr = float(last["ATR"])
-    if not np.isfinite(atr) or atr <= 0:
-        raise ValueError("ATR invalide : impossible de calculer le risque.")
-
-    structure = find_market_structure(df)
-    liq = liquidity_levels(df, structure, price, atr)
-
-    score_buy, score_sell = 0, 0
-    reasons_buy, reasons_sell = [], []
-
-    def award(condition: bool, side: str, points: int, reason: str) -> None:
-        nonlocal score_buy, score_sell
-        if condition:
-            if side == "BUY":
-                score_buy += points
-                reasons_buy.append(reason)
-            else:
-                score_sell += points
-                reasons_sell.append(reason)
-
-    award(last["EMA9"] > last["EMA21"], "BUY", 1, "EMA 9 au-dessus EMA 21")
-    award(last["EMA9"] < last["EMA21"], "SELL", 1, "EMA 9 sous EMA 21")
-    award(last["Close"] > last["EMA50"], "BUY", 1, "Prix au-dessus EMA 50")
-    award(last["Close"] < last["EMA50"], "SELL", 1, "Prix sous EMA 50")
-    award(last["MACD"] > last["MACD_SIGNAL"], "BUY", 1, "MACD haussier")
-    award(last["MACD"] < last["MACD_SIGNAL"], "SELL", 1, "MACD baissier")
-    award(52 <= last["RSI"] <= 68, "BUY", 1, "RSI confirme une dynamique positive")
-    award(32 <= last["RSI"] <= 48, "SELL", 1, "RSI confirme une dynamique négative")
-    award(structure["bias"] == 1, "BUY", 2, "Structure de marché haussière")
-    award(structure["bias"] == -1, "SELL", 2, "Structure de marché baissière")
-    award(last["Close"] > last["VWAP"], "BUY", 1, "Prix au-dessus VWAP")
-    award(last["Close"] < last["VWAP"], "SELL", 1, "Prix sous VWAP")
-    # Confirmation de momentum : évite de considérer une bougie isolée.
-    award(last["Close"] > prev["Close"], "BUY", 1, "Dernière clôture en hausse")
-    award(last["Close"] < prev["Close"], "SELL", 1, "Dernière clôture en baisse")
-
-    difference = score_buy - score_sell
-    if score_buy >= min_score and difference >= 2:
-        direction = "BUY"
-        score = score_buy
-        reasons = reasons_buy
-    elif score_sell >= min_score and difference <= -2:
-        direction = "SELL"
-        score = score_sell
-        reasons = reasons_sell
-    else:
-        direction = "ATTENTE"
-        score = max(score_buy, score_sell)
-        reasons = ["Confluence insuffisante : attendre une confirmation."]
-
-    # Niveaux proposés sur la base de l'ATR et du ratio rendement/risque.
-    risk_distance = max(atr * atr_stop, price * 0.001)
-    if direction == "BUY":
-        entry = price
-        stop = price - risk_distance
-        tp1 = price + risk_distance * rr_tp1
-        tp2 = price + risk_distance * rr_tp2
-    elif direction == "SELL":
-        entry = price
-        stop = price + risk_distance
-        tp1 = price - risk_distance * rr_tp1
-        tp2 = price - risk_distance * rr_tp2
-    else:
-        entry = stop = tp1 = tp2 = None
-
-    # Position sizing: montant risqué / distance entre entrée et stop.
-    # Ce calcul donne une quantité théorique dans l'unité de l'actif, hors frais/levier.
-    return {
-        "df": df,
-        "price": price,
-        "atr": atr,
-        "rsi": float(last["RSI"]),
-        "ema9": float(last["EMA9"]),
-        "ema21": float(last["EMA21"]),
-        "ema50": float(last["EMA50"]),
-        "vwap": float(last["VWAP"]),
-        "macd": float(last["MACD"]),
-        "macd_signal": float(last["MACD_SIGNAL"]),
-        "score_buy": score_buy,
-        "score_sell": score_sell,
-        "direction": direction,
-        "score": score,
-        "reasons": reasons,
-        "structure": structure,
-        "liquidity": liq,
-        "entry": entry,
-        "stop": stop,
-        "tp1": tp1,
-        "tp2": tp2,
-        "risk_distance": risk_distance if direction != "ATTENTE" else None,
-    }
-
-
-def calculate_position_size(capital: float, risk_pct: float, entry: float,
-                            stop: float) -> dict:
-    risk_amount = max(0.0, capital) * max(0.0, risk_pct) / 100.0
-    distance = abs(entry - stop)
-    quantity = risk_amount / distance if distance > 0 else 0.0
-    notional = quantity * entry
-    return {"risk_amount": risk_amount, "quantity": quantity, "notional": notional}
-
-
-# =============================================================================
-# BACKTEST WITHOUT LOOK-AHEAD
-# =============================================================================
-
-def run_simple_backtest(df_raw: pd.DataFrame, min_score: int, atr_stop: float,
-                        rr_tp1: float, max_trades: int = 100) -> dict:
-    """Signal is calculated at candle close; entry is next candle open."""
-    if len(df_raw) < 80:
-        return {"trades": [], "count": 0, "wins": 0, "losses": 0, "win_rate": 0.0,
-                "note": "Historique insuffisant pour le backtest."}
-
-    df = add_indicators(df_raw).dropna(subset=["EMA50", "ATR"]).copy()
-    trades = []
-    start = max(55, len(df) - 350)
-    i = start
-    while i < len(df) - 2 and len(trades) < max_trades:
-        hist = df.iloc[:i + 1]
-        try:
-            a = analyze_market(hist, min_score, atr_stop, rr_tp1, 2.0)
-        except ValueError:
-            i += 1
-            continue
-        side = a["direction"]
-        if side == "ATTENTE":
-            i += 1
-            continue
-
-        entry_idx = i + 1
-        entry = float(df["Open"].iloc[entry_idx])
-        atr = float(df["ATR"].iloc[i])
-        dist = max(atr * atr_stop, entry * 0.001)
-        if side == "BUY":
-            stop, target = entry - dist, entry + dist * rr_tp1
-        else:
-            stop, target = entry + dist, entry - dist * rr_tp1
-
-        outcome, exit_idx, exit_price = "Ouvert / non atteint", min(len(df) - 1, entry_idx + 12), float(df["Close"].iloc[min(len(df)-1, entry_idx + 12)])
-        for j in range(entry_idx, min(len(df), entry_idx + 13)):
-            high, low = float(df["High"].iloc[j]), float(df["Low"].iloc[j])
-            # Si stop et TP touchés dans la même bougie, hypothèse prudente: stop d'abord.
-            if side == "BUY":
-                if low <= stop:
-                    outcome, exit_idx, exit_price = "STOP", j, stop
-                    break
-                if high >= target:
-                    outcome, exit_idx, exit_price = "TP", j, target
-                    break
-            else:
-                if high >= stop:
-                    outcome, exit_idx, exit_price = "STOP", j, stop
-                    break
-                if low <= target:
-                    outcome, exit_idx, exit_price = "TP", j, target
-                    break
-
-        pnl_pct = ((exit_price - entry) / entry * 100) * (1 if side == "BUY" else -1)
-        trades.append({
-            "Date": df.index[entry_idx].strftime("%Y-%m-%d %H:%M"),
-            "Sens": side,
-            "Entrée": entry,
-            "Sortie": exit_price,
-            "Résultat": outcome,
-            "Perf %": pnl_pct,
-        })
-        i = max(i + 1, exit_idx + 1)
-
-    wins = sum(t["Résultat"] == "TP" for t in trades)
-    losses = sum(t["Résultat"] == "STOP" for t in trades)
-    resolved = wins + losses
-    return {
-        "trades": trades,
-        "count": len(trades),
-        "wins": wins,
-        "losses": losses,
-        "win_rate": (wins / resolved * 100) if resolved else 0.0,
-        "note": "Simulation indicative, sans frais, spread, slippage ni exécution réelle.",
-    }
-
-
-# =============================================================================
-# SCREENSHOT READING (HEURISTIC ONLY)
-# =============================================================================
-
-def analyze_screenshot(uploaded_file) -> dict | None:
-    if uploaded_file is None:
-        return None
-    if Image is None:
-        return {"bias": 0, "green_pct": 50.0, "summary": "Installe Pillow pour lire les captures."}
-    try:
-        uploaded_file.seek(0)
-        img = Image.open(uploaded_file).convert("RGB")
-        width, height = img.size
-        if width < 2 or height < 2:
-            return {"bias": 0, "green_pct": 50.0, "summary": "Image trop petite pour être analysée."}
-        crop = img.crop((int(width * .45), int(height * .10),
-                         max(int(width * .95), 1), max(int(height * .85), 1)))
-        if crop.width < 1 or crop.height < 1:
-            return {"bias": 0, "green_pct": 50.0, "summary": "Zone de graphique introuvable."}
-        arr = np.asarray(crop, dtype=np.int16)
-        r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
-        green = int(np.sum((g > r + 25) & (g > b + 20) & (g > 80)))
-        red = int(np.sum((r > g + 25) & (r > b + 20) & (r > 80)))
-        total = green + red
-        if total < 50:
-            return {"bias": 0, "green_pct": 50.0, "summary": "Capture reçue, lecture neutre."}
-        pct = green / total * 100
-        if pct >= 56:
-            bias, summary = 1, f"Dominante verte ({pct:.0f}%)."
-        elif pct <= 44:
-            bias, summary = -1, f"Dominante rouge ({100-pct:.0f}%)."
-        else:
-            bias, summary = 0, f"Couleurs équilibrées ({pct:.0f}% vert)."
-        return {"bias": bias, "green_pct": pct, "summary": summary}
+      data = json.loads(FICHIER_MEMOIRE.read_text(encoding="utf-8"))
+      if isinstance(data, dict):
+        return data
     except Exception:
-        return {"bias": 0, "green_pct": 50.0, "summary": "Capture illisible."}
+      pass
+  return {"ajustements_auto": {}, "journal_virtuel": []}
 
 
-# =============================================================================
-# CHARTS AND DISPLAY
-# =============================================================================
-
-def fmt_price(value: float | None) -> str:
-    if value is None or not np.isfinite(value):
-        return "—"
-    if abs(value) >= 100:
-        return f"{value:,.2f}"
-    if abs(value) >= 1:
-        return f"{value:,.4f}"
-    return f"{value:.6f}"
-
-
-def build_chart(analysis: dict, symbol: str, bars: int) -> go.Figure:
-    df = analysis["df"].tail(bars)
-    fig = make_subplots(
-        rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.04,
-        row_heights=[0.76, 0.24],
+def sauvegarder_memoire_disque() -> None:
+  try:
+    payload = {
+        "ajustements_auto": st.session_state.get("ajustements_auto", {}),
+        "journal_virtuel": st.session_state.get("journal_virtuel", [])[:60],
+    }
+    tmp = FICHIER_MEMOIRE.with_suffix(".json.tmp")
+    tmp.write_text(
+        json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    fig.add_trace(go.Candlestick(
-        x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
-        name="Prix",
-    ), row=1, col=1)
-    for col, name in [("EMA9", "EMA 9"), ("EMA21", "EMA 21"), ("EMA50", "EMA 50"), ("VWAP", "VWAP")]:
-        fig.add_trace(go.Scatter(x=df.index, y=df[col], mode="lines", name=name), row=1, col=1)
-    fig.add_trace(go.Bar(x=df.index, y=df["Volume"], name="Volume", opacity=.45), row=2, col=1)
+    tmp.replace(FICHIER_MEMOIRE)
+  except Exception:
+    pass
 
-    for key, label in [("entry", "Entrée"), ("stop", "Stop"), ("tp1", "TP1"), ("tp2", "TP2")]:
-        value = analysis.get(key)
-        if value is not None:
-            fig.add_hline(y=value, line_dash="dash", annotation_text=f"{label}: {fmt_price(value)}",
-                          row=1, col=1)
-    fig.update_layout(
-        template="plotly_dark", height=650, margin=dict(l=10, r=10, t=35, b=10),
-        paper_bgcolor="#0b1020", plot_bgcolor="#111827",
-        xaxis_rangeslider_visible=False, legend=dict(orientation="h", y=1.02),
-        title=f"{symbol} — analyse technique",
+
+def ajouter_entree_journal(entree: dict) -> None:
+  st.session_state.journal_virtuel.insert(0, entree)
+  st.session_state.journal_virtuel = st.session_state.journal_virtuel[:60]
+  sauvegarder_memoire_disque()
+
+
+memoire_init = charger_memoire_disque()
+
+if "plans_actifs" not in st.session_state:
+  st.session_state.plans_actifs = {}
+if "dernier_df_valide" not in st.session_state:
+  st.session_state.dernier_df_valide = {}
+if "zoom_pause_active" not in st.session_state:
+  st.session_state.zoom_pause_active = False
+if "ecarts_reperes" not in st.session_state:
+  st.session_state.ecarts_reperes = {}
+if "dernier_calcul_actif" not in st.session_state:
+  st.session_state.dernier_calcul_actif = {}
+if "trades_virtuels" not in st.session_state:
+  st.session_state.trades_virtuels = {}
+if "journal_virtuel" not in st.session_state:
+  st.session_state.journal_virtuel = memoire_init.get("journal_virtuel", [])
+if "ajustements_auto" not in st.session_state:
+  st.session_state.ajustements_auto = memoire_init.get("ajustements_auto", {})
+if "backtest_cache" not in st.session_state:
+  st.session_state.backtest_cache = {}
+
+
+def maintenant_paris() -> datetime:
+  return datetime.now(PARIS_TZ)
+
+
+def heure_paris_maintenant() -> str:
+  return maintenant_paris().strftime("%H:%M:%S")
+
+
+def est_weekend_paris(dt_paris: datetime | None = None) -> bool:
+  dt_ref = dt_paris if dt_paris is not None else maintenant_paris()
+  return dt_ref.weekday() in (5, 6)
+
+
+def actif_par_defaut_selon_jour(dt_paris: datetime | None = None) -> str:
+  return "BTC-USD" if est_weekend_paris(dt_paris) else "GC=F"
+
+
+def categorie_actif(symbole: str) -> str:
+  sym = symbole.upper().strip()
+  if sym.endswith("-USD") or sym.endswith("-EUR") or sym in {"BTC", "ETH", "SOL"}:
+    return "crypto"
+  if sym in {"GC=F", "SI=F", "GOLD", "XAUUSD", "XAUUSD=X"}:
+    return "or"
+  if sym in {"BZ=F", "CL=F", "BRENT", "OIL"}:
+    return "petrole"
+  return "crypto"
+
+
+def profil_actif(symbole: str) -> dict:
+  cat = categorie_actif(symbole)
+  if cat == "crypto":
+    return {
+        "nom": "Bitcoin (BTC)",
+        "focus": (
+            "BTC : sens aligné sur la structure, l'ancrage 1h et le mouvement"
+            " récent."
+        ),
+    }
+  if cat == "or":
+    return {
+        "nom": "Or (GC=F)",
+        "focus": (
+            "Or : sens aligné sur le graphique + ancrage 1h, CRT-D-H/L, OB"
+            " H1/H4, $$$ et Fib 0.5–0.786."
+        ),
+    }
+  return {
+      "nom": "Pétrole Brent (BZ=F)",
+      "focus": (
+          "Pétrole : sens aligné sur le graphique + ancrage 1h, avec suivi des"
+          " paliers TP1→TP3."
+      ),
+  }
+
+
+def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
+  cat = categorie_actif(symbole)
+  jour = dt_paris.weekday()
+  heure_t = dt_paris.time()
+
+  if cat == "crypto":
+    if time(0, 0) <= heure_t < time(4, 0):
+      return {
+          "ouvert": True,
+          "label": "PRÉ-OUVERTURE BTC / CRYPTO (00:00 - 04:00)",
+          "detail": (
+              "Pré-ouverture 00:00 - 04:00 puis négociation standard 04:00 -"
+              " 00:00."
+          ),
+      }
+    return {
+        "ouvert": True,
+        "label": "NÉGOCIATION STANDARD BTC / CRYPTO (04:00 - 00:00)",
+        "detail": (
+            "Séance standard 04:00 - 00:00 (pré-ouverture 00:00 - 04:00)."
+        ),
+    }
+
+  if jour in (5, 6):
+    return {
+        "ouvert": False,
+        "label": f"FERMÉ (Week-end — {profil_actif(symbole)['nom']} coupé)",
+        "detail": "Or et pétrole fermés le week-end (Europe/Paris).",
+    }
+  if heure_t >= time(23, 0):
+    return {
+        "ouvert": False,
+        "label": "FERMÉ / PAUSE QUOTIDIENNE (23:00 - 00:00)",
+        "detail": "Coupure journalière du marché (heure de Paris).",
+    }
+  return {
+      "ouvert": True,
+      "label": (
+          "OUVERT (Flux actif — délai Yahoo ~10 min possible à l'ouverture)"
+      ),
+      "detail": (
+          "Séance ouverte (coupure quotidienne 23:00 - 00:00, fermé week-end)."
+      ),
+  }
+
+
+def formater_prix(val: float) -> str:
+  if abs(val) >= 100:
+    return f"{val:,.2f}"
+  if abs(val) >= 1:
+    return f"{val:,.4f}"
+  return f"{val:.6f}"
+
+
+def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 20) -> bool:
+  if df is None or df.empty or len(df) < min_lignes:
+    return False
+  requis = {"Open", "High", "Low", "Close"}
+  if not requis.issubset(set(df.columns)):
+    return False
+  closes = pd.to_numeric(df["Close"], errors="coerce")
+  if closes.isna().all() or not (float(closes.iloc[-1]) > 0):
+    return False
+  return True
+
+
+@st.cache_data(ttl=3, show_spinner=False)
+def recuperer_dernier_tick_rapide(symbole: str) -> float | None:
+  try:
+    ticker = yf.Ticker(symbole)
+    fi = getattr(ticker, "fast_info", None)
+    if fi is not None:
+      lp = fi.get("last_price") or fi.get("lastPrice")
+      if lp is not None and float(lp) > 0:
+        return float(lp)
+  except Exception:
+    pass
+  return None
+
+
+def _telecharger_brut(
+    symbole: str, periode: str, intervalle: str
+) -> pd.DataFrame:
+  try:
+    df_tmp = yf.download(
+        symbole,
+        period=periode,
+        interval=intervalle,
+        progress=False,
+        threads=False,
+        prepost=True,
     )
-    fig.update_yaxes(title_text="Prix", row=1, col=1)
-    fig.update_yaxes(title_text="Volume", row=2, col=1)
-    return fig
+  except Exception:
+    return pd.DataFrame()
+  if df_tmp is None or df_tmp.empty:
+    return pd.DataFrame()
+  if isinstance(df_tmp.columns, pd.MultiIndex):
+    df_tmp.columns = df_tmp.columns.get_level_values(0)
+  df_tmp = df_tmp.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+  if df_tmp.empty:
+    return pd.DataFrame()
+  idx = pd.to_datetime(df_tmp.index)
+  if intervalle in ("1d", "5d", "1wk", "1mo", "3mo"):
+    # Bougies journalières : dates sans heure, pas de conversion de fuseau.
+    df_tmp.index = idx.tz_localize(None) if idx.tz is not None else idx
+    return df_tmp
+  if idx.tz is None:
+    idx = idx.tz_localize("UTC").tz_convert("Europe/Paris")
+  else:
+    idx = idx.tz_convert("Europe/Paris")
+  df_tmp.index = idx.tz_localize(None)
+  return df_tmp
 
 
-def render_analysis(analysis: dict, symbol: str, capital: float, risk_pct: float) -> None:
-    direction = analysis["direction"]
-    color = "🟢" if direction == "BUY" else "🔴" if direction == "SELL" else "🟡"
-    st.markdown(f"### {color} Signal : **{direction}**")
-    st.caption(
-        f"Confluence acheteuse {analysis['score_buy']} — "
-        f"vendeuse {analysis['score_sell']} — score retenu {analysis['score']}"
+def _fabriquer_chargeur(ttl_sec: float):
+  @st.cache_data(ttl=ttl_sec, show_spinner=False)
+  def _charger(symbole: str, periode: str, intervalle: str) -> pd.DataFrame:
+    return _telecharger_brut(symbole, periode, intervalle)
+
+  return _charger
+
+
+_CHARGEURS = {
+    "1m": _fabriquer_chargeur(5),
+    "2m": _fabriquer_chargeur(5),
+    "5m": _fabriquer_chargeur(15),
+    "15m": _fabriquer_chargeur(30),
+    "30m": _fabriquer_chargeur(30),
+    "1h": _fabriquer_chargeur(60),
+    "1d": _fabriquer_chargeur(600),
+}
+_CHARGEUR_DEFAUT = _fabriquer_chargeur(30)
+
+
+def charger_donnees_brutes(
+    symbole: str, periode: str, intervalle: str
+) -> pd.DataFrame:
+  chargeur = _CHARGEURS.get(intervalle, _CHARGEUR_DEFAUT)
+  return chargeur(symbole, periode, intervalle)
+
+
+def charger_donnees(
+    symbole: str, periode: str, intervalle: str, min_lignes: int = 20
+) -> pd.DataFrame:
+  cle_cache = f"{symbole}|{periode}|{intervalle}"
+  df_fresh = charger_donnees_brutes(symbole, periode, intervalle)
+  if verifier_df_valide(df_fresh, min_lignes=min_lignes):
+    tick_rapide = recuperer_dernier_tick_rapide(symbole)
+    if tick_rapide is not None and tick_rapide > 0:
+      dernier_close = float(df_fresh["Close"].iloc[-1])
+      if abs(tick_rapide - dernier_close) / max(dernier_close, 1e-9) < 0.05:
+        df_fresh = df_fresh.copy()
+        idx_last = df_fresh.index[-1]
+        df_fresh.loc[idx_last, "Close"] = tick_rapide
+        df_fresh.loc[idx_last, "High"] = max(
+            float(df_fresh.loc[idx_last, "High"]), tick_rapide
+        )
+        df_fresh.loc[idx_last, "Low"] = min(
+            float(df_fresh.loc[idx_last, "Low"]), tick_rapide
+        )
+    st.session_state.dernier_df_valide[cle_cache] = df_fresh
+    return df_fresh
+  return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
+
+
+def analyser_capture_locale(fichier_img) -> dict | None:
+  if fichier_img is None:
+    return None
+  try:
+    from PIL import Image
+
+    fichier_img.seek(0)
+    img = Image.open(fichier_img).convert("RGB")
+    w, h = img.size
+    zone = img.crop(
+        (int(w * 0.45), int(h * 0.10), int(w * 0.95), int(h * 0.85))
     )
+    arr = np.asarray(zone, dtype=np.int16)
+    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
 
-    m1, m2, m3, m4 = st.columns(4)
-    m1.metric("Prix", fmt_price(analysis["price"]))
-    m2.metric("RSI 14", f"{analysis['rsi']:.1f}")
-    m3.metric("ATR 14", fmt_price(analysis["atr"]))
-    m4.metric("Structure", analysis["structure"]["label"])
+    px_verts = int(np.sum((g > r + 25) & (g > b + 20) & (g > 80)))
+    px_rouges = int(np.sum((r > g + 25) & (r > b + 20) & (r > 80)))
+    total = px_verts + px_rouges
 
-    if direction != "ATTENTE":
-        p = calculate_position_size(capital, risk_pct, analysis["entry"], analysis["stop"])
-        c1, c2, c3, c4 = st.columns(4)
-        c1.metric("Entrée indicative", fmt_price(analysis["entry"]))
-        c2.metric("Stop théorique", fmt_price(analysis["stop"]))
-        c3.metric("TP1", fmt_price(analysis["tp1"]))
-        c4.metric("TP2", fmt_price(analysis["tp2"]))
-        st.info(
-            f"Risque théorique: **{p['risk_amount']:.2f} €** ({risk_pct:.2f}% du capital) · "
-            f"Quantité théorique: **{p['quantity']:.6g}** · "
-            f"Notionnel estimé: **{p['notional']:.2f} €**. "
-            "À adapter au contrat, à la devise, au levier et aux spécifications du courtier."
+    if total < 50:
+      return {
+          "biais": 0,
+          "pct_vert": 50.0,
+          "resume": "Capture reçue (couleurs bougies peu nettes / neutre)",
+      }
+
+    pct_vert = (px_verts / total) * 100.0
+    if pct_vert >= 56.0:
+      return {
+          "biais": 1,
+          "pct_vert": pct_vert,
+          "resume": f"Capture récente plutôt HAUSSIÈRE ({pct_vert:.0f}% vert)",
+      }
+    if pct_vert <= 44.0:
+      return {
+          "biais": -1,
+          "pct_vert": pct_vert,
+          "resume": (
+              f"Capture récente plutôt BAISSIÈRE ({100 - pct_vert:.0f}% rouge)"
+          ),
+      }
+    return {
+        "biais": 0,
+        "pct_vert": pct_vert,
+        "resume": f"Capture équilibrée / indécision ({pct_vert:.0f}% vert)",
+    }
+  except ImportError:
+    return {
+        "biais": 0,
+        "pct_vert": 50.0,
+        "resume": "Installe Pillow (`pip install pillow`) pour lire l'image",
+    }
+  except Exception:
+    return {
+        "biais": 0,
+        "pct_vert": 50.0,
+        "resume": "Capture non lisible (neutre)",
+    }
+
+
+def estimer_biais_visuel_graphique(
+    df_graph: pd.DataFrame, atr_1h: float
+) -> dict:
+  if df_graph is None or len(df_graph) < 12:
+    return {
+        "biais": 0,
+        "pente_pct": 0.0,
+        "cible_proj": None,
+        "resume": "Graphique trop court",
+    }
+
+  fen = df_graph.tail(24)
+  closes = fen["Close"].to_numpy(dtype=float)
+  highs = fen["High"].to_numpy(dtype=float)
+  lows = fen["Low"].to_numpy(dtype=float)
+  opens = fen["Open"].to_numpy(dtype=float)
+
+  x = np.arange(len(closes), dtype=float)
+  pente = float(np.polyfit(x, closes, 1)[0])
+  dernier = float(closes[-1])
+  pente_pct = (pente * len(closes) / max(dernier, 1e-9)) * 100.0
+
+  corps_haut = np.maximum(opens, closes)
+  corps_bas = np.minimum(opens, closes)
+  meche_haut = float(np.sum(np.maximum(0.0, highs[-6:] - corps_haut[-6:])))
+  meche_bas = float(np.sum(np.maximum(0.0, corps_bas[-6:] - lows[-6:])))
+
+  score_visuel = 0
+  if pente_pct > 0.15:
+    score_visuel += 1
+  elif pente_pct < -0.15:
+    score_visuel -= 1
+
+  if meche_bas > meche_haut * 1.25:
+    score_visuel += 1
+  elif meche_haut > meche_bas * 1.25:
+    score_visuel -= 1
+
+  pas_proj = max(atr_1h * 0.65, dernier * 0.002)
+  if score_visuel > 0:
+    cible_proj = dernier + pas_proj
+    resume = f"Penche HAUSSIER ({pente_pct:+.2f}%, soutien mèches basses)"
+  elif score_visuel < 0:
+    cible_proj = max(0.0001, dernier - pas_proj)
+    resume = f"Penche BAISSIER ({pente_pct:+.2f}%, rejet mèches hautes)"
+  else:
+    cible_proj = dernier
+    resume = f"Équilibré / Range ({pente_pct:+.2f}%)"
+
+  return {
+      "biais": score_visuel,
+      "pente_pct": pente_pct,
+      "cible_proj": cible_proj,
+      "resume": resume,
+  }
+
+
+def obtenir_ajustement_auto(cle_mem: str) -> dict:
+  if cle_mem not in st.session_state.ajustements_auto:
+    st.session_state.ajustements_auto[cle_mem] = {
+        "mult_stop_bonus": 0.0,
+        "mult_tp1_bonus": 0.0,
+        "seuil_confirmation_bonus": 0,
+        "marge_entree_bonus": 0.0,
+        "wins": 0,
+        "losses": 0,
+        "tp1_hits": 0,
+        "tp2_hits": 0,
+        "tp3_hits": 0,
+        "entries_hits": 0,
+        "repli_ok": 0,
+        "repli_ko": 0,
+        "bt_essais": 0,
+        "bt_tp1_pct": 0.0,
+        "bt_stop_pct": 0.0,
+        "dernier_ajustement": "Apprentissage continu actif (Yahoo + repère XTB)",
+    }
+  else:
+    aj_ex = st.session_state.ajustements_auto[cle_mem]
+    aj_ex.setdefault("mult_tp1_bonus", 0.0)
+    aj_ex.setdefault("seuil_confirmation_bonus", 0)
+    aj_ex.setdefault("marge_entree_bonus", 0.0)
+    aj_ex.setdefault("repli_ok", 0)
+    aj_ex.setdefault("repli_ko", 0)
+  return st.session_state.ajustements_auto[cle_mem]
+
+
+def executer_essais_historiques(
+    cle_mem: str, df_graph: pd.DataFrame, mult_stop_base: float
+) -> dict:
+  if df_graph is None or len(df_graph) < 25:
+    return {
+        "essais": 0,
+        "tp1_pct": 0.0,
+        "stop_pct": 0.0,
+        "marqueurs": [],
+    }
+
+  cle_bt = f"{cle_mem}|{len(df_graph)}|{str(df_graph.index[-1])}"
+  if cle_bt in st.session_state.backtest_cache:
+    return st.session_state.backtest_cache[cle_bt]
+
+  opens = df_graph["Open"].to_numpy(dtype=float)
+  highs = df_graph["High"].to_numpy(dtype=float)
+  lows = df_graph["Low"].to_numpy(dtype=float)
+  closes = df_graph["Close"].to_numpy(dtype=float)
+  idx_arr = df_graph.index
+
+  aj = obtenir_ajustement_auto(cle_mem)
+  mult_tp1_courant = float(
+      np.clip(1.0 + float(aj.get("mult_tp1_bonus", 0.0)), 0.55, 1.35)
+  )
+
+  atr_s = AverageTrueRange(
+      high=df_graph["High"],
+      low=df_graph["Low"],
+      close=df_graph["Close"],
+      window=min(14, len(df_graph)),
+  ).average_true_range()
+
+  essais = 0
+  tp1_ok_cnt = 0
+  stop_ok_cnt = 0
+  marqueurs = []
+
+  debut = max(14, len(df_graph) - 90)
+  for i in range(debut, len(df_graph) - 6):
+    atr_i = (
+        float(atr_s.iloc[i])
+        if pd.notna(atr_s.iloc[i]) and atr_s.iloc[i] > 0
+        else closes[i] * 0.01
+    )
+    hausse_i = bool(closes[i] >= opens[i])
+    entree_i = float(closes[i])
+    stop_dist = max(atr_i * mult_stop_base, entree_i * 0.0025)
+
+    if hausse_i:
+      haut_bougie_cible = max(
+          float(np.max(highs[max(0, i - 2) : i + 1])),
+          entree_i + max(atr_i * 0.65, entree_i * 0.0025),
+      )
+      tp1_i = entree_i + (haut_bougie_cible - entree_i) * mult_tp1_courant
+      stop_i = max(0.0001, entree_i - stop_dist)
+    else:
+      bas_bougie_cible = min(
+          float(np.min(lows[max(0, i - 2) : i + 1])),
+          entree_i - max(atr_i * 0.65, entree_i * 0.0025),
+      )
+      tp1_i = max(
+          0.0001, entree_i - (entree_i - bas_bougie_cible) * mult_tp1_courant
+      )
+      stop_i = entree_i + stop_dist
+
+    essais += 1
+    issue = "EN COURS"
+    for j in range(i + 1, min(len(df_graph), i + 7)):
+      if hausse_i:
+        if lows[j] <= stop_i:
+          stop_ok_cnt += 1
+          issue = "STOP 🛑"
+          break
+        if highs[j] >= tp1_i:
+          tp1_ok_cnt += 1
+          issue = "TP1 ✓"
+          break
+      else:
+        if highs[j] >= stop_i:
+          stop_ok_cnt += 1
+          issue = "STOP 🛑"
+          break
+        if lows[j] <= tp1_i:
+          tp1_ok_cnt += 1
+          issue = "TP1 ✓"
+          break
+
+    if issue != "EN COURS":
+      marqueurs.append({
+          "x": idx_arr[i],
+          "y": entree_i,
+          "issue": issue,
+          "sens": "BUY" if hausse_i else "SELL",
+      })
+
+  tp1_pct = round((tp1_ok_cnt / essais) * 100.0, 1) if essais > 0 else 0.0
+  stop_pct = round((stop_ok_cnt / essais) * 100.0, 1) if essais > 0 else 0.0
+
+  aj["bt_essais"] = essais
+  aj["bt_tp1_pct"] = tp1_pct
+  aj["bt_stop_pct"] = stop_pct
+  if essais > 0:
+    if tp1_pct < 48.0:
+      aj["mult_stop_bonus"] = round(
+          min(0.45, float(aj["mult_stop_bonus"]) + 0.03), 3
+      )
+      aj["mult_tp1_bonus"] = round(
+          max(-0.35, float(aj["mult_tp1_bonus"]) - 0.04), 3
+      )
+      aj["marge_entree_bonus"] = round(
+          min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.04), 3
+      )
+      aj["seuil_confirmation_bonus"] = int(
+          min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
+      )
+      aj["dernier_ajustement"] = (
+          f"Essais bas ({tp1_pct}%) → Entrée reculée, Stop élargi, TP1"
+          f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre renforcé"
+          f" (+{aj['seuil_confirmation_bonus']})"
+      )
+    elif tp1_pct >= 65.0:
+      aj["mult_stop_bonus"] = round(
+          max(-0.15, float(aj["mult_stop_bonus"]) - 0.01), 3
+      )
+      aj["mult_tp1_bonus"] = round(
+          min(0.20, float(aj["mult_tp1_bonus"]) + 0.02), 3
+      )
+      aj["marge_entree_bonus"] = round(
+          max(0.0, float(aj.get("marge_entree_bonus", 0.0)) - 0.02), 3
+      )
+      aj["seuil_confirmation_bonus"] = int(
+          max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
+      )
+  sauvegarder_memoire_disque()
+
+  res = {
+      "essais": essais,
+      "tp1_pct": tp1_pct,
+      "stop_pct": stop_pct,
+      "marqueurs": marqueurs[-25:],
+  }
+  st.session_state.backtest_cache[cle_bt] = res
+  return res
+
+
+def analyser_anatomie_bougies(df: pd.DataFrame) -> dict:
+  if df is None or len(df) < 3:
+    return {
+        "lecture_bougie": "Lecture neutre",
+        "biais_bougie": 0,
+        "ratio_corps_pct": 0.0,
+    }
+
+  idx_ref = -2 if len(df) >= 4 else -1
+  o_v = float(df["Open"].iloc[idx_ref])
+  h_v = float(df["High"].iloc[idx_ref])
+  l_v = float(df["Low"].iloc[idx_ref])
+  c_v = float(df["Close"].iloc[idx_ref])
+
+  amplitude = max(h_v - l_v, 1e-9)
+  corps = abs(c_v - o_v)
+  meche_haut = max(0.0, h_v - max(o_v, c_v))
+  meche_bas = max(0.0, min(o_v, c_v) - l_v)
+
+  ratio_corps_pct = min(100.0, (corps / amplitude) * 100.0)
+  ratio_meche_bas = meche_bas / amplitude
+  ratio_meche_haut = meche_haut / amplitude
+
+  if corps < amplitude * 0.22 and max(ratio_meche_bas, ratio_meche_haut) > 0.38:
+    if ratio_meche_bas > ratio_meche_haut:
+      return {
+          "lecture_bougie": (
+              f"Rejet bas / indécision ({ratio_corps_pct:.0f}% corps, mèche"
+              " basse marquée → acheteurs réagissent)"
+          ),
+          "biais_bougie": 1,
+          "ratio_corps_pct": ratio_corps_pct,
+      }
+    return {
+        "lecture_bougie": (
+            f"Rejet haut / indécision ({ratio_corps_pct:.0f}% corps, mèche"
+            " haute marquée → vendeurs réagissent)"
+        ),
+        "biais_bougie": -1,
+        "ratio_corps_pct": ratio_corps_pct,
+    }
+
+  if c_v >= o_v and ratio_corps_pct >= 60.0:
+    return {
+        "lecture_bougie": (
+            f"Bougie haussière franche ({ratio_corps_pct:.0f}% corps →"
+            " poussée acheteurs)"
+        ),
+        "biais_bougie": 2,
+        "ratio_corps_pct": ratio_corps_pct,
+    }
+  if c_v < o_v and ratio_corps_pct >= 60.0:
+    return {
+        "lecture_bougie": (
+            f"Bougie baissière franche ({ratio_corps_pct:.0f}% corps →"
+            " poussée vendeurs)"
+        ),
+        "biais_bougie": -2,
+        "ratio_corps_pct": ratio_corps_pct,
+    }
+
+  return {
+      "lecture_bougie": (
+          f"Bougie mixte / indécision IC ({ratio_corps_pct:.0f}% corps)"
+      ),
+      "biais_bougie": 0,
+      "ratio_corps_pct": ratio_corps_pct,
+  }
+
+
+def calculer_vwap_serie(df: pd.DataFrame, fenetre: int = 24) -> pd.Series:
+  tp = (df["High"] + df["Low"] + df["Close"]) / 3.0
+  if "Volume" in df.columns:
+    vol = pd.to_numeric(df["Volume"], errors="coerce").fillna(0.0)
+    if float(vol.tail(fenetre).sum()) > 0:
+      pv_cum = (tp * vol).rolling(window=min(fenetre, len(df)), min_periods=1).sum()
+      v_cum = (
+          vol.rolling(window=min(fenetre, len(df)), min_periods=1)
+          .sum()
+          .replace(0, np.nan)
+      )
+      return (pv_cum / v_cum).bfill().ffill()
+  return tp.rolling(window=min(fenetre, len(df)), min_periods=1).mean()
+
+
+def detecter_rejets_vwap(
+    df: pd.DataFrame, vwap_series: pd.Series, atr_v: float
+) -> dict:
+  if len(df) < 8:
+    return {"rejets_haut": 0, "rejets_bas": 0, "note_vwap": "VWAP neutre"}
+
+  highs = df["High"].to_numpy(dtype=float)[-18:]
+  lows = df["Low"].to_numpy(dtype=float)[-18:]
+  closes = df["Close"].to_numpy(dtype=float)[-18:]
+  vwaps = vwap_series.to_numpy(dtype=float)[-18:]
+
+  tol = max(atr_v * 0.28, float(closes[-1]) * 0.0012)
+  rejets_haut = 0
+  rejets_bas = 0
+
+  for i in range(1, len(closes)):
+    if highs[i] >= vwaps[i] - tol and closes[i] < vwaps[i] - tol * 0.15:
+      rejets_haut += 1
+    if lows[i] <= vwaps[i] + tol and closes[i] > vwaps[i] + tol * 0.15:
+      rejets_bas += 1
+
+  if rejets_haut >= 2:
+    note_vwap = f"{rejets_haut} rejets sous VWAP → pression vendeuse active"
+  elif rejets_bas >= 2:
+    note_vwap = f"{rejets_bas} rebonds sur VWAP → soutien acheteur actif"
+  else:
+    note_vwap = "Surveillance VWAP (pas de répétition nette)"
+
+  return {
+      "rejets_haut": rejets_haut,
+      "rejets_bas": rejets_bas,
+      "note_vwap": note_vwap,
+  }
+
+
+def detecter_fvg_imbalance(
+    df: pd.DataFrame, prix_act: float, atr_v: float, max_fvg: int = 3
+) -> list[dict]:
+  if df is None or len(df) < 4:
+    return []
+
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  seuil = max(atr_v * 0.30, prix_act * 0.0012)
+  zones = []
+
+  debut = max(1, len(df) - 70)
+  for i in range(debut, len(df) - 1):
+    if lows[i + 1] > highs[i - 1] + seuil:
+      bas_z = float(highs[i - 1])
+      haut_z = float(lows[i + 1])
+      if float(np.min(lows[i + 1 :])) > bas_z + (haut_z - bas_z) * 0.20:
+        zones.append({
+            "type": "FVG / Imbalance haussier (Demand)",
+            "bas": bas_z,
+            "haut": haut_z,
+            "dist": abs(prix_act - 0.5 * (bas_z + haut_z)),
+        })
+    elif highs[i + 1] < lows[i - 1] - seuil:
+      bas_z = float(highs[i + 1])
+      haut_z = float(lows[i - 1])
+      if float(np.max(highs[i + 1 :])) < haut_z - (haut_z - bas_z) * 0.20:
+        zones.append({
+            "type": "FVG / Imbalance baissier (Supply)",
+            "bas": bas_z,
+            "haut": haut_z,
+            "dist": abs(prix_act - 0.5 * (bas_z + haut_z)),
+        })
+
+  zones.sort(key=lambda z: z["dist"])
+  return zones[:max_fvg]
+
+
+def detecter_orderblocks(
+    df: pd.DataFrame, prix_act: float, atr_v: float
+) -> dict:
+  if df is None or len(df) < 6:
+    return {"demand": None, "supply": None}
+
+  opens = df["Open"].to_numpy(dtype=float)
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+
+  demand = None
+  supply = None
+  seuil_impulsion = max(atr_v * 0.85, prix_act * 0.0025)
+
+  for i in range(len(df) - 3, max(1, len(df) - 55), -1):
+    if demand is None and closes[i] < opens[i]:
+      if (
+          float(np.max(highs[i + 1 : min(len(df), i + 4)])) - lows[i]
+          >= seuil_impulsion
+      ):
+        demand = {
+            "bas": float(lows[i]),
+            "haut": float(max(opens[i], highs[i])),
+            "label": "OB H4 / Demand",
+        }
+    if supply is None and closes[i] > opens[i]:
+      if (
+          highs[i] - float(np.min(lows[i + 1 : min(len(df), i + 4)]))
+          >= seuil_impulsion
+      ):
+        supply = {
+            "bas": float(min(opens[i], lows[i])),
+            "haut": float(highs[i]),
+            "label": "OB H1 / Supply",
+        }
+    if demand is not None and supply is not None:
+      break
+
+  return {"demand": demand, "supply": supply}
+
+
+def calculer_zone_fib_equilibre(df: pd.DataFrame, prix_act: float) -> dict:
+  if df is None or len(df) < 10:
+    return {
+        "swing_low": prix_act * 0.98,
+        "swing_high": prix_act * 1.02,
+        "eq_50": prix_act,
+        "fib_618": prix_act * 0.995,
+        "fib_705": prix_act * 0.99,
+        "fib_786": prix_act * 0.985,
+        "crt_d_h": prix_act * 1.015,
+        "crt_d_l": prix_act * 0.985,
+        "position_txt": "Équilibre (0.5)",
+    }
+
+  fen = df.tail(min(len(df), 60))
+  swing_low = float(fen["Low"].min())
+  swing_high = float(fen["High"].max())
+  amp = max(swing_high - swing_low, 1e-9)
+
+  fen_24 = df.tail(min(len(df), 24))
+  crt_d_h = float(fen_24["High"].max())
+  crt_d_l = float(fen_24["Low"].min())
+
+  eq_50 = swing_low + 0.50 * amp
+  fib_618 = swing_high - 0.618 * amp
+  fib_705 = swing_high - 0.705 * amp
+  fib_786 = swing_high - 0.786 * amp
+
+  if prix_act <= eq_50:
+    position_txt = "Zone DISCOUNT (< 0.5 — favorable retest & rebond)"
+  else:
+    position_txt = "Zone PREMIUM (> 0.5 — favorable prises de profit)"
+
+  return {
+      "swing_low": swing_low,
+      "swing_high": swing_high,
+      "eq_50": eq_50,
+      "fib_618": fib_618,
+      "fib_705": fib_705,
+      "fib_786": fib_786,
+      "crt_d_h": crt_d_h,
+      "crt_d_l": crt_d_l,
+      "position_txt": position_txt,
+  }
+
+
+def analyser_structure_smc(
+    df: pd.DataFrame, atr_v: float, prix_act: float
+) -> dict:
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+  n = len(df)
+
+  pics_idx = []
+  creux_idx = []
+  for i in range(max(1, n - 50), n - 1):
+    if highs[i] >= highs[i - 1] and highs[i] >= highs[i + 1]:
+      pics_idx.append(i)
+    if lows[i] <= lows[i - 1] and lows[i] <= lows[i + 1]:
+      creux_idx.append(i)
+
+  structure_label = "Range (EQH / EQL — consolidation)"
+  biais_structure: bool | None = None
+  evenement_smc = "Surveillance BOS / CHoCH"
+  cassure_structure_validee = False
+
+  if len(pics_idx) >= 2 and len(creux_idx) >= 2:
+    h_prev, h_last = float(highs[pics_idx[-2]]), float(highs[pics_idx[-1]])
+    l_prev, l_last = float(lows[creux_idx[-2]]), float(lows[creux_idx[-1]])
+
+    if h_last > h_prev and l_last > l_prev:
+      structure_label = "Haussière (HH / HL)"
+      if prix_act < l_last - atr_v * 0.05:
+        biais_structure = False
+        cassure_structure_validee = True
+        evenement_smc = (
+            f"CHoCH baissier (cassure dernier creux HL {formater_prix(l_last)})"
+        )
+      elif prix_act > h_last + atr_v * 0.05:
+        biais_structure = True
+        cassure_structure_validee = True
+        evenement_smc = (
+            f"BOS haussier (cassure dernier sommet HH {formater_prix(h_last)})"
+        )
+      else:
+        biais_structure = True
+        evenement_smc = (
+            "Continuation HH/HL (surveillance BOS au-dessus de"
+            f" {formater_prix(h_last)})"
+        )
+    elif h_last < h_prev and l_last < l_prev:
+      structure_label = "Baissière (LH / LL)"
+      if prix_act > h_last + atr_v * 0.05:
+        biais_structure = True
+        cassure_structure_validee = True
+        evenement_smc = (
+            f"CHoCH haussier (cassure dernier sommet LH {formater_prix(h_last)})"
+        )
+      elif prix_act < l_last - atr_v * 0.05:
+        biais_structure = False
+        cassure_structure_validee = True
+        evenement_smc = (
+            f"BOS baissier (cassure dernier creux LL {formater_prix(l_last)})"
+        )
+      else:
+        biais_structure = False
+        evenement_smc = (
+            "Continuation LH/LL (surveillance BOS sous"
+            f" {formater_prix(l_last)})"
         )
     else:
-        st.warning("Pas de configuration suffisamment confirmée. Ne force pas une entrée.")
-
-    with st.expander("Pourquoi ce signal ?"):
-        for reason in analysis["reasons"]:
-            st.write(f"• {reason}")
-        st.write(f"Événement de structure : **{analysis['structure']['event']}**")
-        st.write(f"EMA 9 / 21 / 50 : {fmt_price(analysis['ema9'])} / {fmt_price(analysis['ema21'])} / {fmt_price(analysis['ema50'])}")
-        st.write(f"VWAP : {fmt_price(analysis['vwap'])}")
-        st.write(f"MACD : {analysis['macd']:.5f} | Signal : {analysis['macd_signal']:.5f}")
-
-    liq = analysis["liquidity"]
-    l1, l2 = st.columns(2)
-    l1.write("**Liquidité au-dessus (BSL)**")
-    l1.write(", ".join(fmt_price(x) for x in liq["bsl"]) if liq["bsl"] else "Aucun niveau proche détecté")
-    l2.write("**Liquidité en dessous (SSL)**")
-    l2.write(", ".join(fmt_price(x) for x in liq["ssl"]) if liq["ssl"] else "Aucun niveau proche détecté")
-
-
-# =============================================================================
-# APP
-# =============================================================================
-
-def main() -> None:
-    init_state()
-    st.title("📊 Trading Live Pro H24")
-    st.caption("Analyse technique multi-actifs · Signaux indicatifs · Gestion du risque")
-
-    with st.sidebar:
-        st.header("⚙️ Configuration")
-        asset_label = st.selectbox("Actif", list(ASSETS.keys()), index=0)
-        symbol = ASSETS[asset_label]
-        horizon_label = st.selectbox("Horizon", list(HORIZONS.keys()), index=0)
-        horizon = HORIZONS[horizon_label]
-        capital = st.number_input("Capital de référence (€)", min_value=0.0, value=float(DEFAULTS["capital"]), step=100.0)
-        risk_pct = st.slider("Risque par position (%)", min_value=0.1, max_value=3.0, value=float(DEFAULTS["risk_pct"]), step=0.1)
-        min_score = st.slider("Score minimum", min_value=3, max_value=8, value=int(DEFAULTS["min_score"]))
-        atr_stop = st.slider("Stop (multiple ATR)", min_value=0.5, max_value=3.0, value=float(DEFAULTS["atr_stop"]), step=0.1)
-        rr_tp1 = st.slider("TP1 (ratio R)", min_value=0.5, max_value=3.0, value=float(DEFAULTS["rr_tp1"]), step=0.1)
-        rr_tp2 = st.slider("TP2 (ratio R)", min_value=1.0, max_value=5.0, value=float(DEFAULTS["rr_tp2"]), step=0.1)
-        refresh_seconds = st.select_slider("Rafraîchissement", options=[5, 10, 15, 30, 60], value=15)
-        st.caption("Les cours Yahoo Finance peuvent être différés et ne constituent pas un flux d'exécution.")
-
-    if st_autorefresh is not None:
-        st_autorefresh(interval=refresh_seconds * 1000, key="market_refresh")
-    else:
-        st.warning("Pour actualiser automatiquement: installe streamlit-autorefresh. Le bouton Actualiser reste disponible.")
-    if st.button("🔄 Actualiser maintenant"):
-        download_market_data.clear()
-        st.rerun()
-
-    status, status_detail = market_status(symbol)
-    if status == "Fermé":
-        st.warning(f"Marché: {status}. {status_detail}")
-    else:
-        st.info(f"Marché: {status}. {status_detail}")
-
-    with st.spinner(f"Récupération des données {asset_label}..."):
-        raw = get_market_data(symbol, horizon["period"], horizon["interval"])
-
-    if raw.empty:
-        st.error("Aucune donnée reçue de Yahoo Finance. Réessaie plus tard ou vérifie le symbole/la connexion.")
-        return
-
-    try:
-        analysis = analyze_market(raw, min_score, atr_stop, rr_tp1, rr_tp2)
-    except ValueError as exc:
-        st.error(str(exc))
-        return
-
-    st.markdown(f"### {asset_label} · {horizon_label}")
-    st.caption(f"Dernière bougie disponible : {analysis['df'].index[-1].strftime('%d/%m/%Y %H:%M:%S %Z')}")
-    render_analysis(analysis, symbol, capital, risk_pct)
-
-    st.plotly_chart(build_chart(analysis, symbol, horizon["bars"]), use_container_width=True)
-
-    col_a, col_b = st.columns(2)
-    with col_a:
-        if st.button("➕ Ajouter le signal au journal", disabled=analysis["direction"] == "ATTENTE", use_container_width=True):
-            add_journal_entry({
-                "date": datetime.now(PARIS_TZ).isoformat(timespec="seconds"),
-                "actif": asset_label,
-                "symbole": symbol,
-                "sens": analysis["direction"],
-                "prix": analysis["price"],
-                "stop": analysis["stop"],
-                "tp1": analysis["tp1"],
-                "tp2": analysis["tp2"],
-                "score_achat": analysis["score_buy"],
-                "score_vente": analysis["score_sell"],
-            })
-            st.success("Signal ajouté au journal.")
-    with col_b:
-        if st.button("🧪 Lancer le backtest", use_container_width=True):
-            with st.spinner("Backtest en cours..."):
-                bt = run_simple_backtest(raw, min_score, atr_stop, rr_tp1)
-            st.session_state.backtest_result = bt
-
-    if "backtest_result" in st.session_state:
-        bt = st.session_state.backtest_result
-        st.subheader("🧪 Backtest historique")
-        b1, b2, b3, b4 = st.columns(4)
-        b1.metric("Transactions simulées", bt["count"])
-        b2.metric("TP atteints", bt["wins"])
-        b3.metric("Stops touchés", bt["losses"])
-        b4.metric("Taux TP parmi trades résolus", f"{bt['win_rate']:.1f}%")
-        st.caption(bt["note"])
-        if bt["trades"]:
-            st.dataframe(pd.DataFrame(bt["trades"]), use_container_width=True, hide_index=True)
-
-    st.subheader("🖼️ Lecture heuristique d'une capture")
-    uploaded = st.file_uploader("Importer une capture de graphique (facultatif)", type=["png", "jpg", "jpeg"])
-    if uploaded is not None:
-        result = analyze_screenshot(uploaded)
-        st.image(uploaded, caption="Capture importée", use_container_width=True)
-        st.info(result["summary"] + " Cette lecture par couleurs est très approximative et n'entre pas dans le calcul du signal.")
-
-    st.subheader("📓 Journal des signaux")
-    if st.session_state.journal:
-        journal_df = pd.DataFrame(st.session_state.journal)
-        st.dataframe(journal_df, use_container_width=True, hide_index=True)
-        if st.button("Effacer le journal"):
-            st.session_state.journal = []
-            save_memory()
-            st.rerun()
-    else:
-        st.caption("Aucun signal enregistré pour le moment.")
-
-    with st.expander("ℹ️ Limites et précautions"):
-        st.markdown(
-            """
-            - Cette application fournit une aide à l'analyse, pas une recommandation financière.
-            - Yahoo Finance n'est pas garanti temps réel; les données peuvent être différées, incomplètes ou indisponibles.
-            - Les signaux reposent sur des règles techniques simples et peuvent produire de faux signaux.
-            - Le backtest est une simulation simplifiée: frais, spread, slippage, liquidité, financement et contraintes des contrats ne sont pas modélisés.
-            - Si une bougie touche le stop et l'objectif dans la même période, le backtest retient le stop en premier (hypothèse prudente).
-            - Le dimensionnement est théorique. Vérifie la valeur du point, la taille du contrat, la devise et le levier chez ton courtier.
-            - Aucun ordre n'est envoyé à un courtier. Le passage d'ordre reste manuel.
-            """
+      if prix_act < min(l_prev, l_last):
+        biais_structure = False
+        cassure_structure_validee = True
+        structure_label = "Poussée baissière sous creux récent"
+        evenement_smc = f"Cassure sous {formater_prix(min(l_prev, l_last))}"
+      elif prix_act > max(h_prev, h_last):
+        biais_structure = True
+        cassure_structure_validee = True
+        structure_label = "Poussée haussière au-dessus du sommet récent"
+        evenement_smc = (
+            f"Cassure au-dessus de {formater_prix(max(h_prev, h_last))}"
         )
+      else:
+        structure_label = "Range / Transition (EQH / EQL)"
+        evenement_smc = "Attente cassure nette (BOS) ou retournement (CHoCH)"
+
+  amp_recente = (
+      float(np.max(highs[-6:]) - np.min(lows[-6:])) if n >= 6 else atr_v
+  )
+  amp_fond = (
+      float(np.max(highs[-24:-6]) - np.min(lows[-24:-6]))
+      if n >= 24
+      else amp_recente
+  )
+
+  ema_ref = float(
+      EMAIndicator(close=df["Close"], window=min(21, n)).ema_indicator().iloc[-1]
+  )
+  if amp_recente < max(amp_fond * 0.55, atr_v * 1.1):
+    phase_cycle = "Consolidation / Range"
+  elif abs(float(closes[-1] - closes[-6])) > atr_v * 2.2 if n >= 6 else False:
+    phase_cycle = "Expansion / Impulsion"
+  elif biais_structure is True and float(closes[-1]) < ema_ref:
+    phase_cycle = "Retracement / Correction"
+  elif biais_structure is False and float(closes[-1]) > ema_ref:
+    phase_cycle = "Retracement / Correction"
+  else:
+    phase_cycle = "Renversement / Transition"
+
+  return {
+      "pics_idx": pics_idx,
+      "creux_idx": creux_idx,
+      "structure_label": structure_label,
+      "biais_structure": biais_structure,
+      "evenement_smc": evenement_smc,
+      "cassure_structure_validee": cassure_structure_validee,
+      "phase_cycle": phase_cycle,
+  }
 
 
-if __name__ == "__main__":
-    main()
+def calculer_liquidite_et_structure(
+    df: pd.DataFrame,
+    prix_act: float,
+    atr_v: float,
+    sens_precedent: bool | None = None,
+) -> dict:
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+  opens = df["Open"].to_numpy(dtype=float)
+  n = len(df)
+
+  smc = analyser_structure_smc(df, atr_v, prix_act)
+  pics_idx = smc["pics_idx"]
+  creux_idx = smc["creux_idx"]
+
+  marge_prix = max(atr_v * 0.25, prix_act * 0.001)
+  bsl_candidats = sorted([
+      float(highs[i]) for i in pics_idx if float(highs[i]) > prix_act + marge_prix
+  ])
+  ssl_candidats = sorted(
+      [
+          float(lows[i])
+          for i in creux_idx
+          if float(lows[i]) < prix_act - marge_prix
+      ],
+      reverse=True,
+  )
+
+  def filtrer_niveaux(niveaux: list[float], ecart_min: float) -> list[float]:
+    res = []
+    for lv in niveaux:
+      if all(abs(lv - x) >= ecart_min for x in res):
+        res.append(lv)
+      if len(res) == 3:
+        break
+    return res
+
+  ecart_min = max(atr_v * 0.35, prix_act * 0.0012)
+  bsl_3 = filtrer_niveaux(bsl_candidats, ecart_min)
+  ssl_3 = filtrer_niveaux(ssl_candidats, ecart_min)
+
+  pas_base = max(atr_v * 0.65, prix_act * 0.002)
+  while len(bsl_3) < 3:
+    last_b = bsl_3[-1] if bsl_3 else prix_act
+    bsl_3.append(last_b + pas_base * (0.75 + 0.45 * len(bsl_3)))
+  while len(ssl_3) < 3:
+    last_s = ssl_3[-1] if ssl_3 else prix_act
+    ssl_3.append(max(0.0001, last_s - pas_base * (0.75 + 0.45 * len(ssl_3))))
+
+  fvg_zones = detecter_fvg_imbalance(df, prix_act, atr_v, max_fvg=3)
+  obs = detecter_orderblocks(df, prix_act, atr_v)
+  fib_info = calculer_zone_fib_equilibre(df, prix_act)
+  vwap_serie = calculer_vwap_serie(df, fenetre=24)
+  vwap_act = float(vwap_serie.iloc[-1])
+  vwap_info = detecter_rejets_vwap(df, vwap_serie, atr_v)
+  anat_info = analyser_anatomie_bougies(df)
+
+  derniers_closes = closes[-4:] if n >= 4 else closes
+  derniers_opens = opens[-4:] if n >= 4 else opens
+  bougies_vertes_4 = int(np.sum(derniers_closes >= derniers_opens))
+  pente_2 = float(closes[-1] - closes[-2]) if n >= 2 else 0.0
+  pente_3 = float(closes[-1] - closes[-3]) if n >= 3 else 0.0
+  pente_5 = float(closes[-1] - closes[-5]) if n >= 5 else pente_3
+  dernier_haut_3 = float(np.max(highs[-4:-1])) if n >= 4 else float(highs[-1])
+  dernier_bas_3 = float(np.min(lows[-4:-1])) if n >= 4 else float(lows[-1])
+
+  haut_zone_6 = float(np.max(highs[-7:-1])) if n >= 7 else dernier_haut_3
+  bas_zone_6 = float(np.min(lows[-7:-1])) if n >= 7 else dernier_bas_3
+  compression_active = bool((haut_zone_6 - bas_zone_6) < atr_v * 1.45)
+
+  seuil_bascule = max(atr_v * 0.15, prix_act * 0.0006)
+  cassure_hausse = (
+      float(closes[-1]) > dernier_haut_3 + seuil_bascule and pente_3 > 0
+  )
+  cassure_baisse = (
+      float(closes[-1]) < dernier_bas_3 - seuil_bascule and pente_3 < 0
+  )
+
+  ema_court = float(
+      EMAIndicator(close=df["Close"], window=9).ema_indicator().iloc[-1]
+  )
+  ema_21 = float(
+      EMAIndicator(close=df["Close"], window=21).ema_indicator().iloc[-1]
+  )
+  rsi_series = RSIIndicator(close=df["Close"], window=14).rsi()
+  rsi_act = float(rsi_series.iloc[-1])
+
+  score_hausse = 0
+  if pente_3 > seuil_bascule or pente_5 > seuil_bascule * 1.5:
+    score_hausse += 2
+  if bougies_vertes_4 >= 3:
+    score_hausse += 2
+  if cassure_hausse or float(closes[-1]) > float(opens[-1]):
+    score_hausse += 1
+  if cassure_hausse:
+    score_hausse += 1
+  if ema_court >= ema_21:
+    score_hausse += 1
+  if rsi_act >= 50:
+    score_hausse += 1
+  if vwap_info["rejets_bas"] >= 2 and prix_act >= vwap_act:
+    score_hausse += 1
+  if anat_info["biais_bougie"] > 0:
+    score_hausse += 1
+  if smc["biais_structure"] is True:
+    score_hausse += 2
+
+  score_baisse = 0
+  if pente_3 < -seuil_bascule or pente_5 < -seuil_bascule * 1.5:
+    score_baisse += 2
+  if bougies_vertes_4 <= 1:
+    score_baisse += 2
+  if cassure_baisse or float(closes[-1]) < float(opens[-1]):
+    score_baisse += 1
+  if cassure_baisse:
+    score_baisse += 1
+  if ema_court <= ema_21:
+    score_baisse += 1
+  if rsi_act <= 50:
+    score_baisse += 1
+  if vwap_info["rejets_haut"] >= 2 and prix_act <= vwap_act:
+    score_baisse += 1
+  if anat_info["biais_bougie"] < 0:
+    score_baisse += 1
+  if smc["biais_structure"] is False:
+    score_baisse += 2
+
+  retournement_structurel = bool(
+      smc["cassure_structure_validee"]
+      or cassure_hausse
+      or cassure_baisse
+      or (score_hausse >= score_baisse + 2)
+      or (score_baisse >= score_hausse + 2)
+  )
+
+  corps_moyen_3 = (
+      float(np.mean(np.abs(closes[-4:-1] - opens[-4:-1])))
+      if n >= 4
+      else abs(pente_2)
+  )
+  ralentissement = bool(
+      corps_moyen_3 < atr_v * 0.35 or abs(pente_2) < atr_v * 0.18
+  )
+
+  if smc["biais_structure"] is True and score_hausse >= score_baisse:
+    sens_cible = True
+  elif smc["biais_structure"] is False and score_baisse >= score_hausse:
+    sens_cible = False
+  elif cassure_hausse or score_hausse >= score_baisse + 2:
+    sens_cible = True
+  elif cassure_baisse or score_baisse >= score_hausse + 2:
+    sens_cible = False
+  elif smc["biais_structure"] is not None:
+    sens_cible = smc["biais_structure"]
+  else:
+    sens_cible = bool(score_hausse >= score_baisse)
+
+  return {
+      "bsl": bsl_3,
+      "ssl": ssl_3,
+      "fvg_zones": fvg_zones,
+      "obs": obs,
+      "fib_info": fib_info,
+      "vwap": vwap_act,
+      "vwap_serie": vwap_serie,
+      "vwap_info": vwap_info,
+      "structure_label": smc["structure_label"],
+      "biais_structure": smc["biais_structure"],
+      "evenement_smc": smc["evenement_smc"],
+      "phase_cycle": smc["phase_cycle"],
+      "lecture_bougie": anat_info["lecture_bougie"],
+      "sens_brut": sens_cible,
+      "retournement_rapide": retournement_structurel,
+      "compression_active": compression_active,
+      "score_hausse": score_hausse,
+      "score_baisse": score_baisse,
+      "ema_21": ema_court,
+      "ema_50": ema_21,
+      "rsi_act": rsi_act,
+      "structure_txt": f"{smc['structure_label']} | {smc['evenement_smc']}",
+      "ralentissement": ralentissement,
+      "haut_recent": float(np.max(highs[-3:])),
+      "bas_recent": float(np.min(lows[-3:])),
+      "plus_bas_8": float(np.min(lows[-8:])) if n >= 8 else float(np.min(lows)),
+      "plus_haut_8": (
+          float(np.max(highs[-8:])) if n >= 8 else float(np.max(highs))
+      ),
+  }
+
+
+def evaluer_3_bougies_persistant(
+    df: pd.DataFrame,
+    sens_brut: bool,
+    retournement_rapide: bool,
+    ema_rapide: float,
+    ema_lente: float,
+    rsi_val: float,
+    filtre_rsi_tendance: bool,
+    verrou_3_bougies: bool,
+    forcer_3_sur_3: bool,
+) -> tuple[bool, int, bool]:
+  if forcer_3_sur_3:
+    return sens_brut, 3, True
+  if len(df) < 5:
+    return sens_brut, 0, False
+
+  closes_3 = df["Close"].iloc[-4:-1].to_numpy(dtype=float)
+  opens_3 = df["Open"].iloc[-4:-1].to_numpy(dtype=float)
+  validees = (
+      int(np.sum(closes_3 >= opens_3))
+      if sens_brut
+      else int(np.sum(closes_3 <= opens_3))
+  )
+  trois_validees = validees >= 3
+
+  if retournement_rapide:
+    return sens_brut, validees, trois_validees
+  if filtre_rsi_tendance and not trois_validees and not verrou_3_bougies:
+    if sens_brut and not (ema_rapide >= ema_lente and rsi_val >= 30.0):
+      return False, validees, False
+    if not sens_brut and not (ema_rapide <= ema_lente and rsi_val <= 70.0):
+      return True, validees, False
+  return sens_brut, validees, trois_validees
+
+
+def est_bsl_franchi(niveau: float, prix_act: float, haut_recent: float) -> bool:
+  return bool(prix_act >= niveau or haut_recent >= niveau)
+
+
+def est_ssl_franchi(niveau: float, prix_act: float, bas_recent: float) -> bool:
+  return bool(prix_act <= niveau or bas_recent <= niveau)
+
+
+def formater_statut_bsl(
+    niveau: float, prix_act: float, haut_recent: float
+) -> str:
+  if est_bsl_franchi(niveau, prix_act, haut_recent):
+    return f'<span class="badge-vert">{formater_prix(niveau)} (FRANCHI ✓)</span>'
+  return (
+      f'<span class="badge-rouge">{formater_prix(niveau)} (PAS ENCORE'
+      " ATTEINT)</span>"
+  )
+
+
+def formater_statut_ssl(
+    niveau: float, prix_act: float, bas_recent: float
+) -> str:
+  if est_ssl_franchi(niveau, prix_act, bas_recent):
+    return (
+        f'<span class="badge-rouge">{formater_prix(niveau)} (CASSÉ /'
+        " FRANCHI)</span>"
+    )
+  return (
+      f'<span class="badge-vert">{formater_prix(niveau)} (PAS ENCORE'
+      " ATTEINT)</span>"
+  )
+
+
+def calculer_entree_et_tp1_bougie(
+    hausse_b: bool,
+    prix_v: float,
+    atr_g: float,
+    spread_val: float,
+    liq: dict,
+    dist_s: float,
+    df_ref: pd.DataFrame,
+    marge_bonus: float = 0.0,
+    mode_scalp_5m: bool = False,
+) -> tuple[float, str, float]:
+  fib_info = liq["fib_info"]
+  obs = liq["obs"]
+  mult_marge = 0.35 if mode_scalp_5m else 0.45
+  marge_stop = max(
+      atr_g * (mult_marge + marge_bonus), dist_s * 0.35, prix_v * 0.0012
+  )
+  facteur_repli = float(np.clip(0.35 + marge_bonus, 0.15, 0.85))
+
+  highs_arr = (
+      df_ref["High"].to_numpy(dtype=float)
+      if len(df_ref) >= 1
+      else np.array([prix_v])
+  )
+  lows_arr = (
+      df_ref["Low"].to_numpy(dtype=float)
+      if len(df_ref) >= 1
+      else np.array([prix_v])
+  )
+  opens_arr = (
+      df_ref["Open"].to_numpy(dtype=float)
+      if len(df_ref) >= 1
+      else np.array([prix_v])
+  )
+
+  haut_bougie_actuelle = max(float(highs_arr[-1]), float(opens_arr[-1]), prix_v)
+  bas_bougie_actuelle = min(float(lows_arr[-1]), float(opens_arr[-1]), prix_v)
+  ouverture_actuelle = float(opens_arr[-1])
+  amp_bougie = max(haut_bougie_actuelle - bas_bougie_actuelle, atr_g * 0.25)
+
+  haut_bougies_3 = (
+      float(np.max(highs_arr[-3:]))
+      if len(highs_arr) >= 3
+      else haut_bougie_actuelle
+  )
+  bas_bougies_3 = (
+      float(np.min(lows_arr[-3:]))
+      if len(lows_arr) >= 3
+      else bas_bougie_actuelle
+  )
+
+  if hausse_b:
+    repli_bougie = min(
+        ouverture_actuelle,
+        haut_bougie_actuelle - amp_bougie * facteur_repli,
+    )
+    candidats_bas = [repli_bougie, bas_bougie_actuelle]
+    if fib_info["fib_618"] < prix_v:
+      candidats_bas.append(float(fib_info["fib_618"]))
+    if obs.get("demand"):
+      haut_dem = float(obs["demand"]["haut"])
+      if haut_dem < prix_v:
+        candidats_bas.append(haut_dem)
+
+    cible_basse = min(candidats_bas)
+    stop_estime = max(0.0001, cible_basse - dist_s)
+    if cible_basse <= stop_estime + marge_stop:
+      cible_basse = min(prix_v, stop_estime + marge_stop)
+    entree_ideale = max(0.0001, cible_basse + spread_val)
+
+    cibles_haut = [
+        x
+        for x in [haut_bougie_actuelle, haut_bougies_3] + list(liq["bsl"])
+        if float(x) > entree_ideale + max(atr_g * 0.22, prix_v * 0.0010)
+    ]
+    tp1_bougie = (
+        min(cibles_haut)
+        if cibles_haut
+        else entree_ideale + max(atr_g * 0.65, prix_v * 0.0022)
+    )
+
+    if prix_v <= entree_ideale + max(atr_g * 0.15, prix_v * 0.0008):
+      etat_entree = "Bas de bougie atteint (entrée BUY optimisée)"
+    else:
+      etat_entree = (
+          f"Attendre repli bas de bougie ({formater_prix(entree_ideale)})"
+      )
+    return entree_ideale, etat_entree, tp1_bougie
+
+  rebond_bougie = max(
+      ouverture_actuelle,
+      bas_bougie_actuelle + amp_bougie * facteur_repli,
+  )
+  candidats_hauts = [rebond_bougie, haut_bougie_actuelle]
+  if fib_info["eq_50"] > prix_v:
+    candidats_hauts.append(float(fib_info["eq_50"]))
+  if fib_info["fib_618"] > prix_v:
+    candidats_hauts.append(float(fib_info["fib_618"]))
+  if obs.get("supply"):
+    bas_sup = float(obs["supply"]["bas"])
+    if bas_sup > prix_v:
+      candidats_hauts.append(bas_sup)
+
+  cible_haute = max(candidats_hauts)
+  stop_estime = cible_haute + dist_s
+  if cible_haute >= stop_estime - marge_stop:
+    cible_haute = max(prix_v, stop_estime - marge_stop)
+  entree_ideale = max(0.0001, cible_haute)
+
+  cibles_bas = [
+      x
+      for x in [bas_bougie_actuelle, bas_bougies_3] + list(liq["ssl"])
+      if float(x) < entree_ideale - max(atr_g * 0.22, prix_v * 0.0010)
+  ]
+  tp1_bougie = (
+      max(0.0001, max(cibles_bas))
+      if cibles_bas
+      else max(0.0001, entree_ideale - max(atr_g * 0.65, prix_v * 0.0022))
+  )
+
+  if prix_v >= entree_ideale - max(atr_g * 0.15, prix_v * 0.0008):
+    etat_entree = "Haut de bougie atteint (entrée SELL optimisée)"
+  else:
+    etat_entree = (
+        f"Attendre rebond haut de bougie ({formater_prix(entree_ideale)})"
+    )
+  return entree_ideale, etat_entree, tp1_bougie
+
+
+def extremes_depuis(
+    df: pd.DataFrame, t_ref, prix_v: float, etat: dict
+) -> tuple[float, float]:
+  """Plus haut / plus bas rencontrés depuis la création de l'état `etat`."""
+  haut = max(float(prix_v), float(etat.get("h_run", prix_v)))
+  bas = min(float(prix_v), float(etat.get("l_run", prix_v)))
+  if df is not None and len(df) and t_ref is not None:
+    apres = df.loc[df.index > t_ref]
+    if not apres.empty:
+      haut = max(haut, float(apres["High"].max()))
+      bas = min(bas, float(apres["Low"].min()))
+  etat["h_run"] = haut
+  etat["l_run"] = bas
+  return haut, bas
+
+
+def evaluer_et_suivre_repli(
+    cle_plan: str,
+    cle_mem: str,
+    symbole: str,
+    est_hausse: bool,
+    prix_v: float,
+    haut_rapide: float,
+    bas_rapide: float,
+    stop_v: float,
+    tp1_v: float,
+    atr_g: float,
+    liq: dict,
+    df_calc: pd.DataFrame,
+    aj: dict,
+) -> dict:
+  fib_info = liq["fib_info"]
+  obs = liq["obs"]
+  vwap_v = float(liq["vwap"])
+  lows = (
+      df_calc["Low"].to_numpy(dtype=float)
+      if len(df_calc) >= 1
+      else np.array([prix_v])
+  )
+  highs = (
+      df_calc["High"].to_numpy(dtype=float)
+      if len(df_calc) >= 1
+      else np.array([prix_v])
+  )
+
+  bas_bougie = float(lows[-1])
+  haut_bougie = float(highs[-1])
+  bas_3 = float(np.min(lows[-3:])) if len(lows) >= 3 else bas_bougie
+  haut_3 = float(np.max(highs[-3:])) if len(highs) >= 3 else haut_bougie
+
+  repli_ok_cnt = int(aj.get("repli_ok", 0))
+  repli_ko_cnt = int(aj.get("repli_ko", 0))
+  total_repli = repli_ok_cnt + repli_ko_cnt
+  taux_repli = (repli_ok_cnt / total_repli) if total_repli > 0 else 0.55
+
+  descente_max_realiste = max(atr_g * 0.75, prix_v * 0.0022)
+  if total_repli >= 2 and taux_repli < 0.45:
+    descente_max_realiste *= 0.72
+
+  repli_ajuste = False
+  if est_hausse:
+    cible_brute = min(
+        prix_v - max(atr_g * 0.25, prix_v * 0.0008),
+        float(fib_info["fib_618"])
+        if float(fib_info["fib_618"]) < prix_v
+        else prix_v - max(atr_g * 0.35, prix_v * 0.0012),
+    )
+    if obs.get("demand"):
+      haut_dem = float(obs["demand"]["haut"])
+      if haut_dem < prix_v:
+        cible_brute = min(cible_brute, haut_dem)
+
+    plancher_cred = max(
+        prix_v - descente_max_realiste,
+        min(bas_3, vwap_v) if min(bas_3, vwap_v) < prix_v else bas_bougie,
+        stop_v + max(atr_g * 0.25, prix_v * 0.001),
+    )
+    if cible_brute < plancher_cred:
+      cible_repli = plancher_cred
+      repli_ajuste = True
+    else:
+      cible_repli = min(cible_brute, prix_v)
+
+    repli_stop = max(0.0001, cible_repli - max(atr_g * 0.35, prix_v * 0.0012))
+    repli_tp1 = max(
+        cible_repli + max(atr_g * 0.25, prix_v * 0.001),
+        min(tp1_v, haut_3 if haut_3 > cible_repli else tp1_v),
+    )
+    credibilite_ok = (not liq["compression_active"]) and (
+        liq["score_baisse"] >= 2 or not liq["ralentissement"]
+    )
+    priorite_txt = (
+        "PRIORITÉ NORMALE (descente crédible)"
+        if credibilite_ok and not repli_ajuste
+        else (
+            "PRIORITÉ MODÉRÉE (repli remonté à un niveau plus réaliste)"
+            if repli_ajuste
+            else "PRIORITÉ RÉDUITE (descente incertaine / peu marquée)"
+        )
+    )
+    point_retest_graph = max(
+        stop_v + abs(cible_repli - stop_v) * 0.20, cible_repli
+    )
+  else:
+    cible_brute = max(
+        prix_v + max(atr_g * 0.25, prix_v * 0.0008),
+        float(fib_info["eq_50"])
+        if float(fib_info["eq_50"]) > prix_v
+        else prix_v + max(atr_g * 0.35, prix_v * 0.0012),
+    )
+    if obs.get("supply"):
+      bas_sup = float(obs["supply"]["bas"])
+      if bas_sup > prix_v:
+        cible_brute = max(cible_brute, bas_sup)
+
+    plafond_cred = min(
+        prix_v + descente_max_realiste,
+        max(haut_3, vwap_v) if max(haut_3, vwap_v) > prix_v else haut_bougie,
+        stop_v - max(atr_g * 0.25, prix_v * 0.001),
+    )
+    if cible_brute > plafond_cred:
+      cible_repli = plafond_cred
+      repli_ajuste = True
+    else:
+      cible_repli = max(cible_brute, prix_v)
+
+    repli_stop = cible_repli + max(atr_g * 0.35, prix_v * 0.0012)
+    repli_tp1 = max(
+        0.0001,
+        min(
+            cible_repli - max(atr_g * 0.25, prix_v * 0.001),
+            max(tp1_v, bas_3 if bas_3 < cible_repli else tp1_v),
+        ),
+    )
+    credibilite_ok = (not liq["compression_active"]) and (
+        liq["score_hausse"] >= 2 or not liq["ralentissement"]
+    )
+    priorite_txt = (
+        "PRIORITÉ NORMALE (rebond/mouvement crédible)"
+        if credibilite_ok and not repli_ajuste
+        else (
+            "PRIORITÉ MODÉRÉE (niveau ajusté au plus réaliste)"
+            if repli_ajuste
+            else "PRIORITÉ RÉDUITE (mouvement incertain)"
+        )
+    )
+    point_retest_graph = min(
+        stop_v - abs(stop_v - cible_repli) * 0.20, cible_repli
+    )
+
+  cle_repli = f"suivi_repli_{cle_plan}"
+  etat_mem = st.session_state.get(cle_repli)
+  if (
+      etat_mem is None
+      or etat_mem.get("est_hausse") != est_hausse
+      or etat_mem.get("statut") in ("REPLI ATTEINT ✓", "REPLI RATÉ / TROP BAS ✕")
+  ):
+    etat_mem = {
+        "est_hausse": est_hausse,
+        "cible": cible_repli,
+        "stop": repli_stop,
+        "tp1": repli_tp1,
+        "statut": "EN COURS (SURVEILLÉ)",
+        "t_ref": df_calc.index[-1] if len(df_calc) else None,
+    }
+    st.session_state[cle_repli] = etat_mem
+
+  if etat_mem.get("t_ref") is not None:
+    haut_rapide, bas_rapide = extremes_depuis(
+        df_calc, etat_mem["t_ref"], prix_v, etat_mem
+    )
+
+  cible_suivie = float(etat_mem["cible"])
+  stop_suivi = float(etat_mem["stop"])
+  tp1_suivi = float(etat_mem["tp1"])
+
+  offset_repere = float(st.session_state.ecarts_reperes.get(symbole, 0.0))
+  source_flux = (
+      f"Repère XTB ({offset_repere:+.4f})"
+      if offset_repere != 0.0
+      else "Yahoo Finance (décalé auto)"
+  )
+  sens_repli_txt = "BUY (descente)" if est_hausse else "SELL (rebond)"
+
+  if etat_mem["statut"] == "EN COURS (SURVEILLÉ)":
+    if est_hausse:
+      if prix_v <= cible_suivie or bas_rapide <= cible_suivie:
+        etat_mem["statut"] = "REPLI ATTEINT ✓"
+        aj["repli_ok"] = int(aj.get("repli_ok", 0)) + 1
+        aj["dernier_ajustement"] = (
+            f"Repli {formater_prix(cible_suivie)} atteint ✓ → niveau validé"
+        )
+        ajouter_entree_journal({
+            "Heure": heure_paris_maintenant(),
+            "Actif": symbole,
+            "Flux": source_flux,
+            "Sens": sens_repli_txt,
+            "Entrée": formater_prix(cible_suivie),
+            "Stop": formater_prix(stop_suivi),
+            "TP1/2/3": (
+                f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
+                f" {formater_prix(tp1_v)}"
+            ),
+            "Résultat": "REPLI ATTEINT ✓",
+            "Ajustement": aj["dernier_ajustement"],
+        })
+      elif (
+          prix_v >= tp1_suivi
+          or haut_rapide >= tp1_suivi
+          or prix_v <= stop_suivi
+          or bas_rapide <= stop_suivi
+      ):
+        etat_mem["statut"] = "REPLI RATÉ / TROP BAS ✕"
+        aj["repli_ko"] = int(aj.get("repli_ko", 0)) + 1
+        aj["marge_entree_bonus"] = round(
+            min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.05), 3
+        )
+        aj["dernier_ajustement"] = (
+            f"Repli {formater_prix(cible_suivie)} non atteint ✕ → cible"
+            " remontée & marge entrée ajustée"
+        )
+        ajouter_entree_journal({
+            "Heure": heure_paris_maintenant(),
+            "Actif": symbole,
+            "Flux": source_flux,
+            "Sens": sens_repli_txt,
+            "Entrée": formater_prix(cible_suivie),
+            "Stop": formater_prix(stop_suivi),
+            "TP1/2/3": (
+                f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
+                f" {formater_prix(tp1_v)}"
+            ),
+            "Résultat": "REPLI RATÉ / TROP BAS ✕",
+            "Ajustement": aj["dernier_ajustement"],
+        })
+    else:
+      if prix_v >= cible_suivie or haut_rapide >= cible_suivie:
+        etat_mem["statut"] = "REPLI ATTEINT ✓"
+        aj["repli_ok"] = int(aj.get("repli_ok", 0)) + 1
+        aj["dernier_ajustement"] = (
+            f"Rebond {formater_prix(cible_suivie)} atteint ✓ → niveau validé"
+        )
+        ajouter_entree_journal({
+            "Heure": heure_paris_maintenant(),
+            "Actif": symbole,
+            "Flux": source_flux,
+            "Sens": sens_repli_txt,
+            "Entrée": formater_prix(cible_suivie),
+            "Stop": formater_prix(stop_suivi),
+            "TP1/2/3": (
+                f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
+                f" {formater_prix(tp1_v)}"
+            ),
+            "Résultat": "REPLI ATTEINT ✓",
+            "Ajustement": aj["dernier_ajustement"],
+        })
+      elif (
+          prix_v <= tp1_suivi
+          or bas_rapide <= tp1_suivi
+          or prix_v >= stop_suivi
+          or haut_rapide >= stop_suivi
+      ):
+        etat_mem["statut"] = "REPLI RATÉ / TROP BAS ✕"
+        aj["repli_ko"] = int(aj.get("repli_ko", 0)) + 1
+        aj["marge_entree_bonus"] = round(
+            min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.05), 3
+        )
+        aj["dernier_ajustement"] = (
+            f"Niveau {formater_prix(cible_suivie)} non atteint ✕ → cible"
+            " ajustée"
+        )
+        ajouter_entree_journal({
+            "Heure": heure_paris_maintenant(),
+            "Actif": symbole,
+            "Flux": source_flux,
+            "Sens": sens_repli_txt,
+            "Entrée": formater_prix(cible_suivie),
+            "Stop": formater_prix(stop_suivi),
+            "TP1/2/3": (
+                f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
+                f" {formater_prix(tp1_v)}"
+            ),
+            "Résultat": "REPLI RATÉ / TROP BAS ✕",
+            "Ajustement": aj["dernier_ajustement"],
+        })
+
+  return {
+      "cible_repli": cible_suivie,
+      "stop_repli": stop_suivi,
+      "tp1_repli": tp1_suivi,
+      "statut_repli": etat_mem["statut"],
+      "repli_ajuste": repli_ajuste,
+      "priorite_repli": priorite_txt,
+      "point_retest_graph": float(point_retest_graph),
+      "repli_ok": int(aj.get("repli_ok", 0)),
+      "repli_ko": int(aj.get("repli_ko", 0)),
+  }
+
+
+def evaluer_mouvement_et_timing(
+    df_calc: pd.DataFrame,
+    prix_v: float,
+    entree_v: float,
+    stop_v: float,
+    tp1_v: float,
+    atr_g: float,
+    est_hausse: bool,
+    compression_active: bool,
+    signal_confirme: bool,
+    invalidation_touchee: bool,
+    invalidation_proche: bool,
+    tp1_atteint: bool,
+) -> dict:
+  highs = df_calc["High"].to_numpy(dtype=float)
+  lows = df_calc["Low"].to_numpy(dtype=float)
+  closes = df_calc["Close"].to_numpy(dtype=float)
+
+  amps_recentes = (
+      highs[-6:] - lows[-6:]
+      if len(df_calc) >= 6
+      else np.array([max(atr_g * 0.5, 1e-6)])
+  )
+  amp_moy_bougie = max(float(np.mean(amps_recentes)), prix_v * 0.0005, 1e-6)
+  amp_derniere = (
+      float(highs[-1] - lows[-1]) if len(df_calc) >= 1 else amp_moy_bougie
+  )
+  ratio_expansion = amp_derniere / amp_moy_bougie
+
+  score_mvt = 35
+  if compression_active:
+    score_mvt += 22
+  if ratio_expansion >= 1.25:
+    score_mvt += 22
+  elif ratio_expansion < 0.65:
+    score_mvt -= 12
+  if len(closes) >= 4:
+    pente_rapide = abs(float(closes[-1] - closes[-4])) / max(atr_g, 1e-6)
+    if pente_rapide >= 0.9:
+      score_mvt += 15
+    elif pente_rapide < 0.25:
+      score_mvt -= 10
+  score_mvt = int(np.clip(score_mvt, 10, 95))
+
+  if score_mvt >= 70:
+    etat_mvt = (
+        f"MOUVEMENT ACTIF / RÉVEIL DÉTECTÉ ({score_mvt}/100 — expansion"
+        f" {ratio_expansion:.1f}x)"
+    )
+  elif compression_active and score_mvt >= 50:
+    etat_mvt = (
+        f"COMPRESSION / RESSORT TENDU ({score_mvt}/100 — cassure à surveiller)"
+    )
+  else:
+    etat_mvt = f"RYTHME CALME / MODÉRÉ ({score_mvt}/100)"
+
+  dist_tp1 = max(abs(tp1_v - prix_v), 1e-9)
+  dist_stop = max(abs(prix_v - stop_v), 1e-9)
+  ratio_tp1_stop = dist_tp1 / dist_stop
+
+  if tp1_atteint:
+    allure_tp1 = "TP1 déjà validé ✓"
+  else:
+    nb_bougies_est = float(np.clip(dist_tp1 / amp_moy_bougie, 0.5, 25.0))
+    if nb_bougies_est <= 3.0:
+      allure_tp1 = f"TP1 à portée rapide (~{nb_bougies_est:.1f} bougies)"
+    elif nb_bougies_est <= 8.0:
+      allure_tp1 = f"TP1 accessible (~{nb_bougies_est:.1f} bougies)"
+    else:
+      allure_tp1 = (
+          f"TP1 lointain (~{nb_bougies_est:.0f} bougies — patience requise)"
+      )
+
+  ecart_entree_pct = abs(prix_v - entree_v) / max(prix_v, 1e-9) * 100.0
+  zone_entree_stricte = ecart_entree_pct <= max(
+      0.22, (atr_g / max(prix_v, 1e-9)) * 75.0
+  )
+
+  if invalidation_touchee or invalidation_proche:
+    verdict_timing = "NE PAS ENTRER MAINTENANT — Zone fragile / Stop proche"
+    bon_moment = False
+  elif tp1_atteint:
+    verdict_timing = (
+        "TROP TARD POUR L'ENTRÉE INITIALE — TP1 atteint, surveille TP2/TP3"
+        " ou un nouveau repli"
+    )
+    bon_moment = False
+  elif not signal_confirme:
+    verdict_timing = (
+        "ATTENDRE CONFIRMATION STRICTE — Signal pas encore assez appuyé"
+    )
+    bon_moment = False
+  elif zone_entree_stricte and ratio_tp1_stop >= 0.85:
+    verdict_timing = (
+        "BON MOMENT POUR ENTRER — Repli/zone stricte validée & TP1 cohérent"
+        f" ({allure_tp1})"
+    )
+    bon_moment = True
+  elif not zone_entree_stricte:
+    sens_repli = "repli vers l'entrée" if est_hausse else "rebond vers l'entrée"
+    verdict_timing = (
+        f"ATTENDRE UN {sens_repli.upper()} PROPRE — Prix éloigné de"
+        f" {formater_prix(entree_v)} ({allure_tp1})"
+    )
+    bon_moment = False
+  else:
+    verdict_timing = (
+        "PRUDENCE SUR LA CIBLE TP1 — Distance TP1/Stop serrée ; surveille la"
+        f" réaction ({allure_tp1})"
+    )
+    bon_moment = False
+
+  return {
+      "score_mvt": score_mvt,
+      "etat_mvt": etat_mvt,
+      "allure_tp1": allure_tp1,
+      "verdict_timing": verdict_timing,
+      "bon_moment": bon_moment,
+  }
+
+
+def calculer_probabilites_paliers(
+    prix_v: float,
+    entree_v: float,
+    stop_v: float,
+    tp1_v: float,
+    tp2_v: float,
+    tp3_v: float,
+    atr_g: float,
+    score_sens: int,
+    trois_validees: bool,
+    aligne_journee: bool,
+    aj_auto: dict,
+) -> dict:
+  atr_ref = max(atr_g, prix_v * 0.001, 1e-9)
+  wins = int(aj_auto.get("wins", 0))
+  losses = int(aj_auto.get("losses", 0))
+  total_clotures = wins + losses
+  taux_histo = (wins / total_clotures) if total_clotures > 0 else 0.58
+  bonus_histo = (taux_histo - 0.55) * 28.0
+
+  bt_tp1_pct = float(aj_auto.get("bt_tp1_pct", 0.0))
+  bonus_bt = (
+      ((bt_tp1_pct - 55.0) * 0.25)
+      if int(aj_auto.get("bt_essais", 0)) > 0
+      else 0.0
+  )
+
+  bonus_structure = (
+      (score_sens - 4) * 2.5
+      + (6.0 if trois_validees else 0.0)
+      + (5.0 if aligne_journee else -4.0)
+      + bonus_histo
+      + bonus_bt
+  )
+
+  dist_entree_atr = abs(prix_v - entree_v) / atr_ref
+  if dist_entree_atr <= 0.12:
+    p_entree = 92
+  else:
+    p_entree = int(
+        round(np.clip(84.0 * np.exp(-0.55 * dist_entree_atr) + 12.0, 22, 95))
+    )
+
+  d_tp1 = abs(tp1_v - entree_v) / atr_ref
+  d_tp2 = abs(tp2_v - entree_v) / atr_ref
+  d_tp3 = abs(tp3_v - entree_v) / atr_ref
+  d_stop = max(0.15, abs(entree_v - stop_v) / atr_ref)
+
+  p_tp1 = int(
+      round(
+          np.clip(
+              74.0 * np.exp(-0.28 * max(0.0, d_tp1 - 0.35)) + bonus_structure,
+              22,
+              92,
+          )
+      )
+  )
+  p_tp2 = int(
+      round(
+          np.clip(
+              min(
+                  p_tp1 - 8,
+                  56.0 * np.exp(-0.30 * max(0.0, d_tp2 - 0.8))
+                  + bonus_structure * 0.85,
+              ),
+              12,
+              82,
+          )
+      )
+  )
+  p_tp3 = int(
+      round(
+          np.clip(
+              min(
+                  p_tp2 - 8,
+                  40.0 * np.exp(-0.28 * max(0.0, d_tp3 - 1.2))
+                  + bonus_structure * 0.70,
+              ),
+              6,
+              72,
+          )
+      )
+  )
+  p_stop = int(
+      round(
+          np.clip(
+              62.0 * np.exp(-0.58 * d_stop) - bonus_structure * 0.65 + 14.0,
+              8,
+              78,
+          )
+      )
+  )
+
+  return {
+      "p_entree": p_entree,
+      "p_tp1": p_tp1,
+      "p_tp2": p_tp2,
+      "p_tp3": p_tp3,
+      "p_stop": p_stop,
+  }
+
+
+def mettre_a_jour_trade_virtuel(
+    cle_plan: str,
+    cle_mem: str,
+    symbole: str,
+    horizon_txt: str,
+    est_hausse: bool,
+    entree_v: float,
+    stop_v: float,
+    tp1_v: float,
+    tp2_v: float,
+    tp3_v: float,
+    prix_v: float,
+    haut_rapide: float,
+    bas_rapide: float,
+    offset_repere: float,
+    df_calc: pd.DataFrame | None = None,
+) -> dict:
+  aj = obtenir_ajustement_auto(cle_mem)
+  tv = st.session_state.trades_virtuels.get(cle_plan)
+  source_flux = (
+      f"Repère XTB ({offset_repere:+.4f})"
+      if offset_repere != 0.0
+      else "Yahoo Finance (décalé auto)"
+  )
+  modifie = False
+
+  if (
+      tv is None
+      or tv["statut"] in ("GAGNÉ (TP3)", "PERDU (STOP)")
+      or (not tv["entree_touchee"] and tv["est_hausse"] != est_hausse)
+  ):
+    tv = {
+        "id": f"{symbole}-{horizon_txt}-{heure_paris_maintenant()}",
+        "symbole": symbole,
+        "horizon": horizon_txt,
+        "sens": "BUY" if est_hausse else "SELL",
+        "est_hausse": est_hausse,
+        "entree": entree_v,
+        "stop": stop_v,
+        "tp1": tp1_v,
+        "tp2": tp2_v,
+        "tp3": tp3_v,
+        "offset_suivi": offset_repere,
+        "source_flux": source_flux,
+        "statut": "EN ATTENTE D'ENTRÉE",
+        "entree_touchee": False,
+        "tp1_ok": False,
+        "tp2_ok": False,
+        "tp3_ok": False,
+        "maj": heure_paris_maintenant(),
+    }
+    tv["t_ref"] = (
+        df_calc.index[-1] if df_calc is not None and len(df_calc) else None
+    )
+    st.session_state.trades_virtuels[cle_plan] = tv
+
+  if df_calc is not None and tv.get("t_ref") is not None:
+    haut_rapide, bas_rapide = extremes_depuis(
+        df_calc, tv["t_ref"], prix_v, tv
+    )
+
+  if abs(float(tv.get("offset_suivi", 0.0)) - offset_repere) > 1e-9:
+    delta_off = offset_repere - float(tv.get("offset_suivi", 0.0))
+    tv["entree"] += delta_off
+    tv["stop"] += delta_off
+    tv["tp1"] += delta_off
+    tv["tp2"] += delta_off
+    tv["tp3"] += delta_off
+    tv["offset_suivi"] = offset_repere
+    tv["source_flux"] = source_flux
+
+  if not tv["entree_touchee"] and tv["est_hausse"] == est_hausse:
+    tv["entree"] = entree_v
+    tv["stop"] = stop_v
+    tv["tp1"] = tp1_v
+    tv["tp2"] = tp2_v
+    tv["tp3"] = tp3_v
+
+  if tv["est_hausse"]:
+    if not tv["entree_touchee"] and (
+        prix_v <= tv["entree"] or bas_rapide <= tv["entree"]
+    ):
+      tv["entree_touchee"] = True
+      aj["entries_hits"] += 1
+      tv["statut"] = "EN COURS (ENTRÉE TOUCHÉE)"
+      modifie = True
+
+    if tv["entree_touchee"]:
+      if not tv["tp1_ok"] and (
+          prix_v >= tv["tp1"] or haut_rapide >= tv["tp1"]
+      ):
+        tv["tp1_ok"] = True
+        aj["tp1_hits"] += 1
+        modifie = True
+      if not tv["tp2_ok"] and (
+          prix_v >= tv["tp2"] or haut_rapide >= tv["tp2"]
+      ):
+        tv["tp2_ok"] = True
+        aj["tp2_hits"] += 1
+        modifie = True
+      if prix_v >= tv["tp3"] or haut_rapide >= tv["tp3"]:
+        tv["tp3_ok"] = True
+        aj["tp3_hits"] += 1
+        tv["statut"] = "GAGNÉ (TP3)"
+        aj["wins"] += 1
+        aj["mult_stop_bonus"] = round(
+            max(-0.15, float(aj["mult_stop_bonus"]) - 0.03), 3
+        )
+        aj["mult_tp1_bonus"] = round(
+            min(0.20, float(aj.get("mult_tp1_bonus", 0.0)) + 0.02), 3
+        )
+        aj["seuil_confirmation_bonus"] = int(
+            max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
+        )
+        aj["dernier_ajustement"] = (
+            f"TP3 atteint ✓ → Stop resserré ({aj['mult_stop_bonus']:+.2f}),"
+            f" TP1 ({aj['mult_tp1_bonus']:+.2f}) & filtre assoupli"
+        )
+        ajouter_entree_journal({
+            "Heure": heure_paris_maintenant(),
+            "Actif": symbole,
+            "Flux": tv["source_flux"],
+            "Sens": "BUY",
+            "Entrée": formater_prix(tv["entree"]),
+            "Stop": formater_prix(tv["stop"]),
+            "TP1/2/3": (
+                f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
+                f" {formater_prix(tv['tp3'])}"
+            ),
+            "Résultat": "GAGNÉ TP3 ✓",
+            "Ajustement": aj["dernier_ajustement"],
+        })
+        modifie = True
+      elif prix_v <= tv["stop"] or bas_rapide <= tv["stop"]:
+        tv["statut"] = "PERDU (STOP)"
+        aj["losses"] += 1
+        aj["mult_stop_bonus"] = round(
+            min(0.60, float(aj["mult_stop_bonus"]) + 0.12), 3
+        )
+        aj["mult_tp1_bonus"] = round(
+            max(-0.35, float(aj.get("mult_tp1_bonus", 0.0)) - 0.06), 3
+        )
+        aj["seuil_confirmation_bonus"] = int(
+            min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
+        )
+        aj["marge_entree_bonus"] = round(
+            min(0.45, float(aj["marge_entree_bonus"]) + 0.08), 3
+        )
+        aj["dernier_ajustement"] = (
+            "Stop touché 🛑 → Entrée reculée, Stop élargi (+0.12), TP1"
+            f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre durci"
+            f" (+{aj['seuil_confirmation_bonus']})"
+        )
+        ajouter_entree_journal({
+            "Heure": heure_paris_maintenant(),
+            "Actif": symbole,
+            "Flux": tv["source_flux"],
+            "Sens": "BUY",
+            "Entrée": formater_prix(tv["entree"]),
+            "Stop": formater_prix(tv["stop"]),
+            "TP1/2/3": (
+                f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
+                f" {formater_prix(tv['tp3'])}"
+            ),
+            "Résultat": "PERDU STOP 🛑",
+            "Ajustement": aj["dernier_ajustement"],
+        })
+        modifie = True
+      elif tv["tp2_ok"]:
+        tv["statut"] = "EN COURS (TP2 ✓ → vise TP3)"
+      elif tv["tp1_ok"]:
+        tv["statut"] = "EN COURS (TP1 ✓ → vise TP2)"
+  else:
+    if not tv["entree_touchee"] and (
+        prix_v >= tv["entree"] or haut_rapide >= tv["entree"]
+    ):
+      tv["entree_touchee"] = True
+      aj["entries_hits"] += 1
+      tv["statut"] = "EN COURS (ENTRÉE TOUCHÉE)"
+      modifie = True
+
+    if tv["entree_touchee"]:
+      if not tv["tp1_ok"] and (
+          prix_v <= tv["tp1"] or bas_rapide <= tv["tp1"]
+      ):
+        tv["tp1_ok"] = True
+        aj["tp1_hits"] += 1
+        modifie = True
+      if not tv["tp2_ok"] and (
+          prix_v <= tv["tp2"] or bas_rapide <= tv["tp2"]
+      ):
+        tv["tp2_ok"] = True
+        aj["tp2_hits"] += 1
+        modifie = True
+      if prix_v <= tv["tp3"] or bas_rapide <= tv["tp3"]:
+        tv["tp3_ok"] = True
+        aj["tp3_hits"] += 1
+        tv["statut"] = "GAGNÉ (TP3)"
+        aj["wins"] += 1
+        aj["mult_stop_bonus"] = round(
+            max(-0.15, float(aj["mult_stop_bonus"]) - 0.03), 3
+        )
+        aj["mult_tp1_bonus"] = round(
+            min(0.20, float(aj.get("mult_tp1_bonus", 0.0)) + 0.02), 3
+        )
+        aj["seuil_confirmation_bonus"] = int(
+            max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
+        )
+        aj["dernier_ajustement"] = (
+            f"TP3 atteint ✓ → Stop resserré ({aj['mult_stop_bonus']:+.2f}),"
+            f" TP1 ({aj['mult_tp1_bonus']:+.2f}) & filtre assoupli"
+        )
+        ajouter_entree_journal({
+            "Heure": heure_paris_maintenant(),
+            "Actif": symbole,
+            "Flux": tv["source_flux"],
+            "Sens": "SELL",
+            "Entrée": formater_prix(tv["entree"]),
+            "Stop": formater_prix(tv["stop"]),
+            "TP1/2/3": (
+                f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
+                f" {formater_prix(tv['tp3'])}"
+            ),
+            "Résultat": "GAGNÉ TP3 ✓",
+            "Ajustement": aj["dernier_ajustement"],
+        })
+        modifie = True
+      elif prix_v >= tv["stop"] or haut_rapide >= tv["stop"]:
+        tv["statut"] = "PERDU (STOP)"
+        aj["losses"] += 1
+        aj["mult_stop_bonus"] = round(
+            min(0.60, float(aj["mult_stop_bonus"]) + 0.12), 3
+        )
+        aj["mult_tp1_bonus"] = round(
+            max(-0.35, float(aj.get("mult_tp1_bonus", 0.0)) - 0.06), 3
+        )
+        aj["seuil_confirmation_bonus"] = int(
+            min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
+        )
+        aj["marge_entree_bonus"] = round(
+            min(0.45, float(aj["marge_entree_bonus"]) + 0.08), 3
+        )
+        aj["dernier_ajustement"] = (
+            "Stop touché 🛑 → Entrée reculée, Stop élargi (+0.12), TP1"
+            f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre durci"
+            f" (+{aj['seuil_confirmation_bonus']})"
+        )
+        ajouter_entree_journal({
+            "Heure": heure_paris_maintenant(),
+            "Actif": symbole,
+            "Flux": tv["source_flux"],
+            "Sens": "SELL",
+            "Entrée": formater_prix(tv["entree"]),
+            "Stop": formater_prix(tv["stop"]),
+            "TP1/2/3": (
+                f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
+                f" {formater_prix(tv['tp3'])}"
+            ),
+            "Résultat": "PERDU STOP 🛑",
+            "Ajustement": aj["dernier_ajustement"],
+        })
+        modifie = True
+      elif tv["tp2_ok"]:
+        tv["statut"] = "EN COURS (TP2 ✓ → vise TP3)"
+      elif tv["tp1_ok"]:
+        tv["statut"] = "EN COURS (TP1 ✓ → vise TP2)"
+
+  tv["maj"] = heure_paris_maintenant()
+  if modifie:
+    sauvegarder_memoire_disque()
+  return {**tv, **aj}
+
+
+def construire_autres_opportunites(
+    prix_v: float,
+    atr_g: float,
+    spread_val: float,
+    liq: dict,
+    est_hausse_principal: bool,
+    repli_info: dict,
+) -> list[str]:
+  opp = []
+  pas_court = max(atr_g * 0.45, prix_v * 0.0015)
+
+  opp.append(
+      f"Jambe repli / descente suivie [{repli_info['priorite_repli']}] :"
+      f" cible {formater_prix(repli_info['cible_repli'])} | Stop"
+      f" {formater_prix(repli_info['stop_repli'])} | TP1"
+      f" {formater_prix(repli_info['tp1_repli'])} → {repli_info['statut_repli']}"
+  )
+
+  if est_hausse_principal:
+    cible_sell_court = max(0.0001, prix_v - pas_court)
+    stop_sell_court = prix_v + pas_court * 0.9
+    gain_court_pct = max(
+        0.02,
+        (abs(prix_v - cible_sell_court) - spread_val * 0.2)
+        / max(prix_v, 1e-9)
+        * 100.0,
+    )
+    opp.append(
+        f"Petit SELL rapide (rebond/repli court) : entrée ~{formater_prix(prix_v)}"
+        f" → TP1 court {formater_prix(cible_sell_court)} (~{gain_court_pct:.2f}%"
+        f" mouvement, Stop {formater_prix(stop_sell_court)})"
+    )
+  else:
+    cible_buy_court = prix_v + pas_court
+    stop_buy_court = max(0.0001, prix_v - pas_court * 0.9)
+    gain_court_pct = max(
+        0.02,
+        (abs(cible_buy_court - prix_v) - spread_val * 0.2)
+        / max(prix_v, 1e-9)
+        * 100.0,
+    )
+    opp.append(
+        f"Petit BUY rapide (rebond court) : entrée ~{formater_prix(prix_v)} →"
+        f" TP1 court {formater_prix(cible_buy_court)} (~{gain_court_pct:.2f}%"
+        f" mouvement, Stop {formater_prix(stop_buy_court)})"
+    )
+
+  vwap_v = float(liq["vwap"])
+  opp.append(
+      f"Pivot VWAP ({formater_prix(vwap_v)}) : {liq['vwap_info']['note_vwap']}"
+  )
+  return opp[:3]
+
+
+config_horizon = {
+    "1h (moyen)": {"periode": "2mo", "intervalle": "1h", "mult_stop": 1.15},
+    "5m (scalp XTB)": {
+        "periode": "5d",
+        "intervalle": "5m",
+        "mult_stop": 1.00,
+    },
+    "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 1.05},
+    "1d (journalier)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.25},
+}
+
+config_chiffres_rapides = {
+    "1m (vérifié)": {"periode": "1d", "intervalle": "1m"},
+    "5m (vérifié)": {"periode": "5d", "intervalle": "5m"},
+}
+
+dt_paris_init = maintenant_paris()
+est_we_init = est_weekend_paris(dt_paris_init)
+actif_defaut_init = actif_par_defaut_selon_jour(dt_paris_init)
+
+st.sidebar.header("1. BTC, Or & Pétrole")
+liste_brute = st.sidebar.text_area(
+    "Actifs suivis (BTC, Or, Pétrole)",
+    value="BTC-USD, GC=F, BZ=F",
+    height=68,
+)
+tickers_saisis = [t.strip().upper() for t in liste_brute.split(",") if t.strip()]
+if not tickers_saisis:
+  tickers_saisis = ["BTC-USD", "GC=F", "BZ=F"]
+
+tickers = sorted(
+    tickers_saisis,
+    key=lambda x: (0 if x == actif_defaut_init else 1, tickers_saisis.index(x)),
+)
+
+periode_courante = "weekend" if est_we_init else "semaine"
+if (
+    st.session_state.get("periode_jour_precedente") != periode_courante
+    or st.session_state.get("actif_affiche") not in tickers
+):
+  st.session_state["periode_jour_precedente"] = periode_courante
+  st.session_state["actif_affiche"] = (
+      actif_defaut_init if actif_defaut_init in tickers else tickers[0]
+  )
+
+actif_cible = st.sidebar.selectbox(
+    "Actif affiché (auto: Or semaine / BTC week-end)",
+    options=tickers,
+    key="actif_affiche",
+)
+
+mode_lecture_journee = st.sidebar.selectbox(
+    "Lecture Journée (1d) vs À l'heure",
+    options=[
+        "Option B : Côte à côte (Journée 1d + À l'heure)",
+        "Option A : Journée (1d) filtre le sens à l'heure",
+    ],
+    index=0,
+)
+
+horizon_choix = st.sidebar.selectbox(
+    "Bougies graphique ('à l'heure' / 5m)",
+    options=[
+        "1h (moyen)",
+        "5m (scalp XTB)",
+        "15m (rapide)",
+        "1d (journalier)",
+    ],
+    index=0,
+)
+cfg = config_horizon[horizon_choix]
+mode_scalp_5m = cfg["intervalle"] == "5m"
+
+chiffres_choix = st.sidebar.selectbox(
+    "Bougies chiffres (1m / 5m)",
+    options=["1m (vérifié)", "5m (vérifié)"],
+    index=0,
+)
+cfg_rapide = config_chiffres_rapides[chiffres_choix]
+
+contexte_catalyseur = st.sidebar.selectbox(
+    "Contexte marché (BTC / Or / Pétrole)",
+    options=[
+        "Neutre (lecture graphique pure)",
+        "Impulsion / catalyseur favorable",
+        "Pression / catalyseur défavorable",
+        "Compression / figure fragile (prudence)",
+    ],
+    index=0,
+)
+
+st.sidebar.markdown("---")
+st.sidebar.subheader("📸 Lecture de capture (XTB / TradingView)")
+capture_graph = st.sidebar.file_uploader(
+    "Dépose une image de graphique (optionnel)",
+    type=["png", "jpg", "jpeg", "webp"],
+    key="capture_graph_xtb",
+)
+info_capture = analyser_capture_locale(capture_graph)
+if info_capture is not None:
+  st.sidebar.image(
+      capture_graph,
+      caption=info_capture["resume"],
+      use_container_width=True,
+  )
+
+df_rapide_apercu = charger_donnees(
+    actif_cible, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=20
+)
+if df_rapide_apercu is None or df_rapide_apercu.empty:
+  df_rapide_apercu = charger_donnees(actif_cible, "5d", "5m", min_lignes=20)
+
+prix_brut_repere = (
+    float(df_rapide_apercu["Close"].iloc[-1])
+    if df_rapide_apercu is not None and not df_rapide_apercu.empty
+    else 0.0
+)
+ecart_actuel = float(st.session_state.ecarts_reperes.get(actif_cible, 0.0))
+
+cle_input_repere = f"repere_val_{actif_cible}"
+cle_actif_repere = "repere_actif_courant"
+if (
+    st.session_state.get(cle_actif_repere) != actif_cible
+    or cle_input_repere not in st.session_state
+):
+  st.session_state[cle_actif_repere] = actif_cible
+  st.session_state[cle_input_repere] = float(
+      round(prix_brut_repere + ecart_actuel, 4) if prix_brut_repere > 0 else 0.0
+  )
+
+mode_flux_repere = (
+    f"Calé XTB ({ecart_actuel:+.4f})"
+    if ecart_actuel != 0.0
+    else "Yahoo Finance brut (décalé)"
+)
+st.sidebar.caption(
+    f"Flux : {mode_flux_repere} | Brut : {formater_prix(prix_brut_repere)}"
+)
+
+prix_repere_saisi = st.sidebar.number_input(
+    "Prix repère manuel (XTB — 0 = auto)",
+    min_value=0.0,
+    step=0.1 if prix_brut_repere >= 100 else 0.01,
+    format="%.4f",
+    key=cle_input_repere,
+)
+
+col_r1, col_r2 = st.sidebar.columns(2)
+if col_r1.button("Caler repère"):
+  if prix_repere_saisi > 0 and prix_brut_repere > 0:
+    st.session_state.ecarts_reperes[actif_cible] = float(
+        prix_repere_saisi - prix_brut_repere
+    )
+    for k in [
+        k for k in st.session_state.plans_actifs if k.startswith(f"{actif_cible}|")
+    ]:
+      st.session_state.plans_actifs.pop(k, None)
+    st.session_state.dernier_calcul_actif.pop(actif_cible, None)
+    st.rerun()
+if col_r2.button("Reset repère"):
+  st.session_state.ecarts_reperes.pop(actif_cible, None)
+  st.session_state[cle_input_repere] = float(
+      round(prix_brut_repere, 4) if prix_brut_repere > 0 else 0.0
+  )
+  for k in [
+      k for k in st.session_state.plans_actifs if k.startswith(f"{actif_cible}|")
+  ]:
+    st.session_state.plans_actifs.pop(k, None)
+  st.session_state.dernier_calcul_actif.pop(actif_cible, None)
+  st.rerun()
+
+spread_points = st.sidebar.number_input(
+    "Spread estimé (unités / points)",
+    min_value=0.0,
+    value=141.5 if categorie_actif(actif_cible) == "crypto" else 0.5,
+    step=1.0 if categorie_actif(actif_cible) == "crypto" else 0.1,
+    format="%.2f",
+    key=f"spread_{actif_cible}",
+)
+
+afficher_zones_smc = st.sidebar.checkbox(
+    "Afficher zones TradingView (OB / CRT / $$$ / Fib)", value=True
+)
+afficher_essais_graph = st.sidebar.checkbox(
+    "Afficher les essais backtest sur le graphique", value=True
+)
+bloquer_si_ferme = st.sidebar.checkbox(
+    "Alerter automatiquement quand le marché est fermé", value=True
+)
+filtre_rsi_tendance = st.sidebar.checkbox(
+    "Exiger RSI (14) + Tendance alignés", value=False
+)
+verrou_3_bougies = st.sidebar.checkbox(
+    "Suivi réactif sur structure & bougies actuelles", value=True
+)
+simuler_3_3 = st.sidebar.checkbox(
+    "Test rapide : afficher 3/3 bougies validées", value=False
+)
+
+st.sidebar.header("2. Capital & Risque")
+reservoir = st.sidebar.number_input(
+    "Fonds disponibles (€)", min_value=1.0, value=48.36, step=1.0
+)
+risque_pct = st.sidebar.slider(
+    "Risque / trade (%)", min_value=0.5, max_value=10.0, value=1.5, step=0.5
+)
+
+st.sidebar.header("3. Flux direct & Zoom")
+vitesse_sec = st.sidebar.selectbox(
+    "Vitesse des chiffres (direct)",
+    options=[2.0, 5.0, 10.0, 0.0],
+    format_func=lambda x: (
+        "Pause manuelle (zoom libre)"
+        if x == 0.0
+        else f"Chiffres direct : toutes les {x:g} sec"
+    ),
+    index=0,
+)
+
+col_z1, col_z2 = st.sidebar.columns(2)
+if col_z1.button("🔍 Figer graphique"):
+  st.session_state.zoom_pause_active = not st.session_state.zoom_pause_active
+  st.rerun()
+if col_z2.button("Actualiser"):
+  st.cache_data.clear()
+  st.session_state.backtest_cache.clear()
+  st.session_state.dernier_calcul_actif.clear()
+  st.rerun()
+
+
+def analyser_journee_1d(symbole: str, offset_repere: float) -> dict:
+  df_1d = charger_donnees(symbole, "1y", "1d", min_lignes=25)
+  if df_1d is None or df_1d.empty:
+    return {
+        "dispo": False,
+        "biais_jour": None,
+        "sens_txt": "Journée non disponible",
+        "structure": "—",
+        "phase": "—",
+        "evenement": "—",
+    }
+
+  df_j = df_1d.copy()
+  if offset_repere != 0.0:
+    for col in ("Open", "High", "Low", "Close"):
+      if col in df_j.columns:
+        df_j[col] = df_j[col] + offset_repere
+
+  prix_j = float(df_j["Close"].iloc[-1])
+  atr_j_s = AverageTrueRange(
+      high=df_j["High"],
+      low=df_j["Low"],
+      close=df_j["Close"],
+      window=min(14, len(df_j)),
+  ).average_true_range()
+  atr_j = (
+      float(atr_j_s.iloc[-1])
+      if pd.notna(atr_j_s.iloc[-1]) and atr_j_s.iloc[-1] > 0
+      else prix_j * 0.02
+  )
+
+  smc_j = analyser_structure_smc(df_j, atr_j, prix_j)
+  biais_j = smc_j["biais_structure"]
+  if biais_j is True:
+    sens_txt = "HAUSSIER (direction probable : vers le haut / BSL)"
+  elif biais_j is False:
+    sens_txt = "BAISSIER (direction probable : vers le bas / SSL)"
+  else:
+    sens_txt = "RANGE / NEUTRE (attendre sortie de bornes)"
+
+  return {
+      "dispo": True,
+      "biais_jour": biais_j,
+      "sens_txt": sens_txt,
+      "structure": smc_j["structure_label"],
+      "phase": smc_j["phase_cycle"],
+      "evenement": smc_j["evenement_smc"],
+  }
+
+
+def calculer_actif_auto(
+    symbole: str, spread_val: float, contexte_txt: str, mode_journee: str
+) -> dict | None:
+  df_graph = charger_donnees(
+      symbole, cfg["periode"], cfg["intervalle"], min_lignes=20
+  )
+  if df_graph is None or df_graph.empty:
+    return None
+
+  df_calc = charger_donnees(
+      symbole,
+      cfg_rapide["periode"],
+      cfg_rapide["intervalle"],
+      min_lignes=20,
+  )
+  source_chiffres_txt = cfg_rapide["intervalle"]
+  if df_calc is None or df_calc.empty:
+    df_calc = charger_donnees(symbole, "5d", "5m", min_lignes=20)
+    source_chiffres_txt = "5m"
+  if df_calc is None or df_calc.empty:
+    df_calc = df_graph
+    source_chiffres_txt = cfg["intervalle"]
+
+  offset_repere = float(st.session_state.ecarts_reperes.get(symbole, 0.0))
+  journee_info = analyser_journee_1d(symbole, offset_repere)
+
+  df_graph_out = df_graph.copy()
+  df_calc_out = df_calc.copy()
+  if offset_repere != 0.0:
+    for col in ("Open", "High", "Low", "Close"):
+      if col in df_graph_out.columns:
+        df_graph_out[col] = df_graph_out[col] + offset_repere
+      if col in df_calc_out.columns:
+        df_calc_out[col] = df_calc_out[col] + offset_repere
+
+  close_g = df_graph_out["Close"]
+  high_g = df_graph_out["High"]
+  low_g = df_graph_out["Low"]
+
+  df_graph_out["EMA_21"] = EMAIndicator(
+      close=close_g, window=min(21, len(df_graph_out))
+  ).ema_indicator()
+  df_graph_out["EMA_50"] = EMAIndicator(
+      close=close_g, window=min(50, len(df_graph_out))
+  ).ema_indicator()
+  df_graph_out["RSI_14"] = RSIIndicator(
+      close=close_g, window=min(14, len(df_graph_out))
+  ).rsi()
+  df_graph_out["VWAP"] = calculer_vwap_serie(df_graph_out, fenetre=24)
+
+  atr_g_s = AverageTrueRange(
+      high=high_g,
+      low=low_g,
+      close=close_g,
+      window=min(14, len(df_graph_out)),
+  ).average_true_range()
+
+  prix_v = float(df_calc_out["Close"].iloc[-1])
+  prix_g = float(close_g.iloc[-1])
+  prix_brut_v = prix_v - offset_repere
+  atr_g = (
+      float(atr_g_s.iloc[-1])
+      if pd.notna(atr_g_s.iloc[-1]) and atr_g_s.iloc[-1] > 0
+      else prix_g * 0.012
+  )
+
+  # Ancrage horaire (1h) pour éviter les micro-TP1 collés au bruit 1m/5m
+  df_1h_ref = charger_donnees(symbole, "1mo", "1h", min_lignes=20)
+  if df_1h_ref is not None and not df_1h_ref.empty:
+    df_1h_out = df_1h_ref.copy()
+    if offset_repere != 0.0:
+      for col in ("Open", "High", "Low", "Close"):
+        if col in df_1h_out.columns:
+          df_1h_out[col] = df_1h_out[col] + offset_repere
+    atr_1h_s = AverageTrueRange(
+        high=df_1h_out["High"],
+        low=df_1h_out["Low"],
+        close=df_1h_out["Close"],
+        window=min(14, len(df_1h_out)),
+    ).average_true_range()
+    atr_1h = (
+        float(atr_1h_s.iloc[-1])
+        if pd.notna(atr_1h_s.iloc[-1]) and atr_1h_s.iloc[-1] > 0
+        else atr_g
+    )
+    liq_1h = calculer_liquidite_et_structure(
+        df_1h_out, float(df_1h_out["Close"].iloc[-1]), atr_1h
+    )
+  else:
+    atr_1h = atr_g
+    liq_1h = None
+
+  visuel_info = estimer_biais_visuel_graphique(df_graph_out, atr_1h)
+
+  cle_prix_brut = f"prix_brut_{symbole}"
+  cle_maj_prix = f"maj_prix_{symbole}"
+  prix_brut_prec = st.session_state.get(cle_prix_brut)
+  if prix_brut_prec is None or abs(prix_brut_v - float(prix_brut_prec)) > 1e-9:
+    st.session_state[cle_prix_brut] = prix_brut_v
+    st.session_state[cle_maj_prix] = heure_paris_maintenant()
+  dernier_chgt_brut = st.session_state.get(
+      cle_maj_prix, heure_paris_maintenant()
+  )
+
+  cle_mem = f"{symbole}|{cfg['intervalle']}"
+  offset_bucket = round(offset_repere, 2)
+  cle_plan = f"{symbole}|{cfg['intervalle']}|xtb:{offset_bucket}"
+
+  aj_auto = obtenir_ajustement_auto(cle_mem)
+  bt_info = executer_essais_historiques(cle_mem, df_graph_out, cfg["mult_stop"])
+
+  plan_existant = st.session_state.plans_actifs.get(cle_plan)
+  sens_prec = (
+      bool(plan_existant["est_hausse"]) if plan_existant is not None else None
+  )
+
+  liq = calculer_liquidite_et_structure(
+      df_graph_out, prix_g, atr_g, sens_precedent=sens_prec
+  )
+  if liq_1h is None:
+    liq_1h = liq
+
+  hausse_b, bougies_validees, trois_validees = evaluer_3_bougies_persistant(
+      df_graph_out,
+      liq["sens_brut"],
+      liq["retournement_rapide"],
+      liq["ema_21"],
+      liq["ema_50"],
+      liq["rsi_act"],
+      filtre_rsi_tendance,
+      verrou_3_bougies,
+      simuler_3_3,
+  )
+
+  biais_j = journee_info["biais_jour"]
+  aligne_journee = (
+      True if biais_j is None else (bool(biais_j) == bool(hausse_b))
+  )
+
+  if mode_journee.startswith("Option A") and biais_j is not None:
+    if (
+        not aligne_journee
+        and not liq["retournement_rapide"]
+        and not trois_validees
+    ):
+      hausse_b = bool(biais_j)
+      aligne_journee = True
+
+  if aligne_journee and biais_j is not None:
+    alignement_txt = "ALIGNÉ AVEC LA JOURNÉE (1d)"
+  elif biais_j is None:
+    alignement_txt = "JOURNÉE EN RANGE / NEUTRE"
+  else:
+    alignement_txt = "À CONTRE-SENS DE LA JOURNÉE (1d — prudence)"
+
+  bsl = sorted(liq["bsl"])
+  ssl = sorted(liq["ssl"], reverse=True)
+  mult_stop_effectif = max(
+      0.5, cfg["mult_stop"] + float(aj_auto["mult_stop_bonus"])
+  )
+  dist_s = max(atr_g * mult_stop_effectif, prix_v * 0.0025)
+  pas_secours = max(atr_g * (0.65 if mode_scalp_5m else 0.85), prix_v * 0.003)
+
+  tp1_atteint_plan = False
+  tp2_atteint_plan = False
+  tp3_franchi_plan = False
+  stop_touche_plan = False
+  recalibre_apres_stop = False
+  note_paliers = (
+      f"Plan fluide XTB {cfg['intervalle']} (ancré 1h + garde-fou spread)"
+  )
+
+  haut_rapide = float(df_calc_out["High"].iloc[-3:].max())
+  bas_rapide = float(df_calc_out["Low"].iloc[-3:].min())
+
+  entree_calc, etat_entree_txt, tp1_bougie_calc = calculer_entree_et_tp1_bougie(
+      hausse_b,
+      prix_v,
+      atr_g,
+      spread_val,
+      liq,
+      dist_s,
+      df_calc_out,
+      marge_bonus=float(aj_auto["marge_entree_bonus"]),
+      mode_scalp_5m=mode_scalp_5m,
+  )
+
+  # Moyenne pondérée TP1 avec l'ancrage 1h + garde-fou anti-micro-TP1
+  gain_min_u = max(
+      spread_val * 2.2,
+      atr_g * (0.65 if mode_scalp_5m else 0.50),
+      atr_1h * 0.22,
+      prix_v * 0.0018,
+  )
+  if hausse_b:
+    cibles_h = [
+        x for x in liq_1h["bsl"] if float(x) > entree_calc + gain_min_u * 0.6
+    ]
+    tp1_h = min(cibles_h) if cibles_h else entree_calc + atr_1h * 0.55
+    poids_court = 0.50 if mode_scalp_5m else 0.70
+    tp1_moy = poids_court * tp1_bougie_calc + (1.0 - poids_court) * tp1_h
+    tp1_bougie_calc = max(tp1_moy, entree_calc + gain_min_u)
+  else:
+    cibles_b = [
+        x for x in liq_1h["ssl"] if float(x) < entree_calc - gain_min_u * 0.6
+    ]
+    tp1_h = (
+        max(cibles_b) if cibles_b else max(0.0001, entree_calc - atr_1h * 0.55)
+    )
+    poids_court = 0.50 if mode_scalp_5m else 0.70
+    tp1_moy = poids_court * tp1_bougie_calc + (1.0 - poids_court) * tp1_h
+    tp1_bougie_calc = max(0.0001, min(tp1_moy, entree_calc - gain_min_u))
+
+  mult_tp1_effectif = float(
+      np.clip(1.0 + float(aj_auto.get("mult_tp1_bonus", 0.0)), 0.55, 1.35)
+  )
+  tp1_bougie_calc = (
+      entree_calc + (tp1_bougie_calc - entree_calc) * mult_tp1_effectif
+  )
+
+  if plan_existant is not None:
+    est_h_prev = bool(plan_existant["est_hausse"])
+    if est_h_prev:
+      tp1_atteint_plan = (
+          prix_v >= plan_existant["tp1"] or haut_rapide >= plan_existant["tp1"]
+      )
+      tp2_atteint_plan = (
+          prix_v >= plan_existant["tp2"] or haut_rapide >= plan_existant["tp2"]
+      )
+      tp3_franchi_plan = (
+          prix_v >= plan_existant["tp3"] or haut_rapide >= plan_existant["tp3"]
+      )
+      stop_touche_plan = (
+          prix_v <= plan_existant["stop"] or bas_rapide <= plan_existant["stop"]
+      )
+    else:
+      tp1_atteint_plan = (
+          prix_v <= plan_existant["tp1"] or bas_rapide <= plan_existant["tp1"]
+      )
+      tp2_atteint_plan = (
+          prix_v <= plan_existant["tp2"] or bas_rapide <= plan_existant["tp2"]
+      )
+      tp3_franchi_plan = (
+          prix_v <= plan_existant["tp3"] or bas_rapide <= plan_existant["tp3"]
+      )
+      stop_touche_plan = (
+          prix_v >= plan_existant["stop"] or haut_rapide >= plan_existant["stop"]
+      )
+
+    retour_dans_sens_prevu = (
+        stop_touche_plan
+        and est_h_prev == hausse_b
+        and (
+            (est_h_prev and prix_v > plan_existant["stop"])
+            or ((not est_h_prev) and prix_v < plan_existant["stop"])
+        )
+    )
+
+    if retour_dans_sens_prevu:
+      recalibre_apres_stop = True
+      hausse_b = est_h_prev
+      entree_v = entree_calc
+      if hausse_b:
+        base_bas = min(liq["plus_bas_8"], plan_existant["stop"])
+        stop_v = max(
+            0.0001, base_bas - max(atr_g * 0.55, pas_secours * 0.4)
+        )
+        tp1_v = max(tp1_bougie_calc, entree_v + pas_secours * 0.55)
+        tp2_v = max(tp1_v + pas_secours * 0.65, bsl[1])
+        tp3_v = max(tp2_v + pas_secours * 0.65, bsl[2])
+        lim_v = tp1_v
+        direction_txt = "SCÉNARIO BUY RECALIBRÉ (APRÈS STOP) → ACHETER"
+      else:
+        base_haut = max(liq["plus_haut_8"], plan_existant["stop"])
+        stop_v = base_haut + max(atr_g * 0.55, pas_secours * 0.4)
+        tp1_v = max(0.0001, min(tp1_bougie_calc, entree_v - pas_secours * 0.55))
+        tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.65, ssl[1]))
+        tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.65, ssl[2]))
+        lim_v = tp1_v
+        direction_txt = "SCÉNARIO SELL RECALIBRÉ (APRÈS STOP) → VENDRE"
+      note_paliers = (
+          "Stop touché puis retour dans le sens prévu → Stop élargi & TP1-TP3"
+          " recalibrés"
+      )
+    elif not tp3_franchi_plan and est_h_prev == hausse_b:
+      entree_v = entree_calc
+      tp1_v = tp1_bougie_calc if not tp1_atteint_plan else plan_existant["tp1"]
+      lim_v = tp1_v
+      if hausse_b:
+        stop_v = (
+            max(plan_existant["stop"], entree_v - dist_s * 0.85)
+            if tp1_atteint_plan
+            else plan_existant["stop"]
+        )
+      else:
+        stop_v = (
+            min(plan_existant["stop"], entree_v + dist_s * 0.85)
+            if tp1_atteint_plan
+            else plan_existant["stop"]
+        )
+      direction_txt = plan_existant["direction"]
+
+      if tp1_atteint_plan:
+        facteur_allure = 0.65 if liq["ralentissement"] else 1.15
+        if hausse_b:
+          tp2_v = max(
+              tp1_v + pas_secours * 0.5 * facteur_allure,
+              bsl[1]
+              if len(bsl) > 1
+              else tp1_v + pas_secours * facteur_allure,
+          )
+          tp3_v = max(
+              tp2_v + pas_secours * 0.5 * facteur_allure,
+              bsl[2]
+              if len(bsl) > 2
+              else tp2_v + pas_secours * facteur_allure,
+          )
+        else:
+          tp2_v = max(
+              0.0001,
+              min(
+                  tp1_v - pas_secours * 0.5 * facteur_allure,
+                  ssl[1]
+                  if len(ssl) > 1
+                  else tp1_v - pas_secours * facteur_allure,
+              ),
+          )
+          tp3_v = max(
+              0.0001,
+              min(
+                  tp2_v - pas_secours * 0.5 * facteur_allure,
+                  ssl[2]
+                  if len(ssl) > 2
+                  else tp2_v - pas_secours * facteur_allure,
+              ),
+          )
+        note_paliers = (
+            "TP1 validé ✓ → mouvement ralenti : TP2/TP3 rapprochés"
+            if liq["ralentissement"]
+            else "TP1 validé ✓ → poussée active : TP2/TP3 étendus"
+        )
+      else:
+        if hausse_b:
+          tp2_v = max(tp1_v + pas_secours * 0.65, bsl[1])
+          tp3_v = max(tp2_v + pas_secours * 0.65, bsl[2])
+        else:
+          tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.65, ssl[1]))
+          tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.65, ssl[2]))
+    else:
+      entree_v = entree_calc
+      if hausse_b:
+        tp1_v = tp1_bougie_calc
+        tp2_v = max(tp1_v + pas_secours * 0.65, bsl[1])
+        tp3_v = max(tp2_v + pas_secours * 0.65, bsl[2])
+        lim_v = tp1_v
+        stop_v = max(0.0001, entree_v - dist_s)
+        direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
+      else:
+        tp1_v = tp1_bougie_calc
+        tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.65, ssl[1]))
+        tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.65, ssl[2]))
+        lim_v = tp1_v
+        stop_v = entree_v + dist_s
+        direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
+  else:
+    entree_v = entree_calc
+    if hausse_b:
+      tp1_v = tp1_bougie_calc
+      tp2_v = max(tp1_v + pas_secours * 0.65, bsl[1])
+      tp3_v = max(tp2_v + pas_secours * 0.65, bsl[2])
+      lim_v = tp1_v
+      stop_v = max(0.0001, entree_v - dist_s)
+      direction_txt = "SCÉNARIO BUY (HAUSSE) → ACHETER"
+    else:
+      tp1_v = tp1_bougie_calc
+      tp2_v = max(0.0001, min(tp1_v - pas_secours * 0.65, ssl[1]))
+      tp3_v = max(0.0001, min(tp2_v - pas_secours * 0.65, ssl[2]))
+      lim_v = tp1_v
+      stop_v = entree_v + dist_s
+      direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
+
+  etat_niveaux_txt = (
+      f"TP1: {'✓' if tp1_atteint_plan else '⏳'} | "
+      f"TP2: {'✓' if tp2_atteint_plan else '⏳'} | "
+      f"TP3: {'✓' if tp3_franchi_plan else '⏳'} | "
+      f"Stop: {'⚠️ touché (recalibré)' if recalibre_apres_stop else ('🛑 touché' if stop_touche_plan else '✓ intact')}"
+  )
+
+  st.session_state.plans_actifs[cle_plan] = {
+      "est_hausse": hausse_b,
+      "entree": entree_v,
+      "tp1": tp1_v,
+      "tp2": tp2_v,
+      "tp3": tp3_v,
+      "limite": lim_v,
+      "stop": stop_v,
+      "direction": direction_txt,
+  }
+
+  suivi_virtuel = mettre_a_jour_trade_virtuel(
+      cle_plan=cle_plan,
+      cle_mem=cle_mem,
+      symbole=symbole,
+      horizon_txt=cfg["intervalle"],
+      est_hausse=hausse_b,
+      entree_v=entree_v,
+      stop_v=stop_v,
+      tp1_v=tp1_v,
+      tp2_v=tp2_v,
+      tp3_v=tp3_v,
+      prix_v=prix_v,
+      haut_rapide=haut_rapide,
+      bas_rapide=bas_rapide,
+      offset_repere=offset_repere,
+      df_calc=df_calc_out,
+  )
+
+  repli_info = evaluer_et_suivre_repli(
+      cle_plan=cle_plan,
+      cle_mem=cle_mem,
+      symbole=symbole,
+      est_hausse=hausse_b,
+      prix_v=prix_v,
+      haut_rapide=haut_rapide,
+      bas_rapide=bas_rapide,
+      stop_v=stop_v,
+      tp1_v=tp1_v,
+      atr_g=atr_g,
+      liq=liq,
+      df_calc=df_calc_out,
+      aj=aj_auto,
+  )
+
+  base_score = liq["score_hausse"] if hausse_b else liq["score_baisse"]
+  probas = calculer_probabilites_paliers(
+      prix_v=prix_v,
+      entree_v=entree_v,
+      stop_v=stop_v,
+      tp1_v=tp1_v,
+      tp2_v=tp2_v,
+      tp3_v=tp3_v,
+      atr_g=atr_g,
+      score_sens=base_score,
+      trois_validees=trois_validees,
+      aligne_journee=aligne_journee,
+      aj_auto=suivi_virtuel,
+  )
+
+  seuil_conf_requis = 4 + int(
+      suivi_virtuel.get("seuil_confirmation_bonus", 0)
+  )
+  deux_facteurs_ok = (
+      (hausse_b and liq["score_hausse"] >= seuil_conf_requis)
+      or ((not hausse_b) and liq["score_baisse"] >= seuil_conf_requis)
+  ) and (not liq["compression_active"])
+  signal_confirme = bool(
+      trois_validees
+      or (
+          liq["retournement_rapide"]
+          and int(suivi_virtuel.get("seuil_confirmation_bonus", 0)) <= 1
+      )
+      or deux_facteurs_ok
+  )
+  statut_confirmation = (
+      "SIGNAL CONFIRMÉ (2+ FACTEURS)"
+      if signal_confirme
+      else "À SURVEILLER (CONFIRMATION)"
+  )
+
+  marge_alerte = max(atr_g * 0.25, prix_v * 0.0015)
+
+  if hausse_b:
+    invalidation_touchee = (prix_v <= stop_v) and not recalibre_apres_stop
+    invalidation_proche = (not invalidation_touchee) and (
+        prix_v <= stop_v + marge_alerte
+        or "fragile" in contexte_txt.lower()
+        or "défavorable" in contexte_txt.lower()
+    )
+    scenario_favori = (
+        f"[{statut_confirmation} | {alignement_txt}] HAUSSE (BUY) — Entrée"
+        f" idéale {formater_prix(entree_v)} ({probas['p_entree']}%) → TP1"
+        f" {formater_prix(tp1_v)} ({probas['p_tp1']}%) → TP2"
+        f" {formater_prix(tp2_v)} ({probas['p_tp2']}%) → TP3"
+        f" {formater_prix(tp3_v)} ({probas['p_tp3']}%) | Risque Stop :"
+        f" {probas['p_stop']}%"
+    )
+    scenarios = [
+        (
+            "Scénario 1 (Entrée basse & BUY) : viser l'entrée idéale autour"
+            f" de {formater_prix(entree_v)} (chance {probas['p_entree']}%) puis"
+            f" TP1 {formater_prix(tp1_v)} ({probas['p_tp1']}%) → TP2"
+            f" {formater_prix(tp2_v)} ({probas['p_tp2']}%) → TP3"
+            f" {formater_prix(tp3_v)} ({probas['p_tp3']}%)."
+        ),
+        (
+            "Scénario 2 (BOS / CHoCH & OB) : surveiller"
+            f" {liq['evenement_smc']}, la zone OB/FVG et le VWAP"
+            f" ({formater_prix(liq['vwap'])})."
+        ),
+     
