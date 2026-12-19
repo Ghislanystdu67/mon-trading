@@ -323,8 +323,19 @@ def sauvegarder_memoire_disque() -> None:
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
     )
     tmp.replace(FICHIER_MEMOIRE)
-  except Exception:
-    pass
+    st.session_state.pop("_alerte_sauvegarde_affichee", None)
+  except Exception as exc:
+    if not st.session_state.get("_alerte_sauvegarde_affichee"):
+      st.session_state["_alerte_sauvegarde_affichee"] = True
+      try:
+        st.warning(
+            "⚠️ Impossible d'enregistrer la mémoire locale"
+            f" ({FICHIER_MEMOIRE.name}) : {exc}. L'application continue,"
+            " mais les apprentissages ne seront pas conservés après"
+            " fermeture."
+        )
+      except Exception:
+        pass
 
 
 def ajouter_entree_journal(entree: dict) -> None:
@@ -353,6 +364,10 @@ if "ajustements_auto" not in st.session_state:
   st.session_state.ajustements_auto = memoire_init.get("ajustements_auto", {})
 if "backtest_cache" not in st.session_state:
   st.session_state.backtest_cache = {}
+if "cache_frequences_histo" not in st.session_state:
+  st.session_state.cache_frequences_histo = {}
+if "cache_tick_rapide" not in st.session_state:
+  st.session_state.cache_tick_rapide = {}
 
 
 def maintenant_paris() -> datetime:
@@ -476,8 +491,11 @@ def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 20) -> bool:
   return True
 
 
-@st.cache_data(ttl=3, show_spinner=False)
-def recuperer_dernier_tick_rapide(symbole: str) -> float | None:
+TICK_RAPIDE_TTL_SEC = 10.0
+
+
+@st.cache_data(ttl=15, show_spinner=False)
+def _recuperer_tick_rapide_yahoo(symbole: str) -> float | None:
   try:
     ticker = yf.Ticker(symbole)
     fi = getattr(ticker, "fast_info", None)
@@ -488,6 +506,18 @@ def recuperer_dernier_tick_rapide(symbole: str) -> float | None:
   except Exception:
     pass
   return None
+
+
+def recuperer_dernier_tick_rapide(symbole: str) -> float | None:
+  """Tick rapide Yahoo, mis en cache 10 s par symbole (toutes unités de temps)."""
+  cache = st.session_state.setdefault("cache_tick_rapide", {})
+  maintenant = datetime.now().timestamp()
+  entree = cache.get(symbole)
+  if entree is not None and (maintenant - float(entree["t"])) < TICK_RAPIDE_TTL_SEC:
+    return entree["v"]
+  valeur = _recuperer_tick_rapide_yahoo(symbole)
+  cache[symbole] = {"t": maintenant, "v": valeur}
+  return valeur
 
 
 def _telecharger_brut(
@@ -692,35 +722,41 @@ def estimer_biais_visuel_graphique(
   }
 
 
-def obtenir_ajustement_auto(cle_mem: str) -> dict:
-  if cle_mem not in st.session_state.ajustements_auto:
-    st.session_state.ajustements_auto[cle_mem] = {
-        "mult_stop_bonus": 0.0,
-        "mult_tp1_bonus": 0.0,
-        "seuil_confirmation_bonus": 0,
-        "marge_entree_bonus": 0.0,
-        "wins": 0,
-        "losses": 0,
-        "tp1_hits": 0,
-        "tp2_hits": 0,
-        "tp3_hits": 0,
-        "entries_hits": 0,
-        "repli_ok": 0,
-        "repli_ko": 0,
-        "bt_essais": 0,
-        "bt_tp1_pct": 0.0,
-        "bt_stop_pct": 0.0,
-        "dernier_ajustement": "Apprentissage continu actif (Yahoo + repère XTB)",
-    }
-  else:
-    aj_ex = st.session_state.ajustements_auto[cle_mem]
-    aj_ex.setdefault("mult_tp1_bonus", 0.0)
-    aj_ex.setdefault("seuil_confirmation_bonus", 0)
-    aj_ex.setdefault("marge_entree_bonus", 0.0)
-    aj_ex.setdefault("repli_ok", 0)
-    aj_ex.setdefault("repli_ko", 0)
-  return st.session_state.ajustements_auto[cle_mem]
+AJUSTEMENTS_DEFAUTS = {
+    "mult_stop_bonus": 0.0,
+    "mult_tp1_bonus": 0.0,
+    "seuil_confirmation_bonus": 0,
+    "marge_entree_bonus": 0.0,
+    "wins": 0,
+    "losses": 0,
+    "tp1_hits": 0,
+    "tp2_hits": 0,
+    "tp3_hits": 0,
+    "entries_hits": 0,
+    "repli_ok": 0,
+    "repli_ko": 0,
+    "bt_essais": 0,
+    "bt_tp1_pct": 0.0,
+    "bt_stop_pct": 0.0,
+    "bt_derniere_bougie": "",
+    "dernier_ajustement": "Apprentissage continu actif (Yahoo + repère XTB)",
+}
 
+
+def obtenir_ajustement_auto(cle_mem: str) -> dict:
+  """Retourne l'état d'ajustement en complétant les clés manquantes.
+
+  Une mémoire écrite par une ancienne version peut ne pas avoir les
+  compteurs récents : on ajoute chaque défaut sans écraser l'existant.
+  """
+  ajustements = st.session_state.ajustements_auto
+  aj = ajustements.get(cle_mem)
+  if not isinstance(aj, dict):
+    aj = {}
+    ajustements[cle_mem] = aj
+  for cle, defaut in AJUSTEMENTS_DEFAUTS.items():
+    aj.setdefault(cle, defaut)
+  return aj
 
 def executer_essais_historiques(
     cle_mem: str, df_graph: pd.DataFrame, mult_stop_base: float
@@ -821,16 +857,22 @@ def executer_essais_historiques(
   tp1_pct = round((tp1_ok_cnt / essais) * 100.0, 1) if essais > 0 else 0.0
   stop_pct = round((stop_ok_cnt / essais) * 100.0, 1) if essais > 0 else 0.0
 
+  avant_stats = (aj.get("bt_essais"), aj.get("bt_tp1_pct"), aj.get("bt_stop_pct"))
   aj["bt_essais"] = essais
   aj["bt_tp1_pct"] = tp1_pct
   aj["bt_stop_pct"] = stop_pct
-  if essais > 0:
+  bougie_ref = str(idx_arr[-1])
+  ajustement_applique = False
+  # Un seul ajustement par nouvelle bougie : on mémorise l'horodatage de la
+  # dernière bougie qui a servi à régler les paramètres. Si rien n'a changé
+  # (même historique), on ne réajuste plus.
+  if essais > 0 and str(aj.get("bt_derniere_bougie", "")) != bougie_ref:
     if tp1_pct < 48.0:
       aj["mult_stop_bonus"] = round(
-          min(0.45, float(aj["mult_stop_bonus"]) + 0.03), 3
+          min(0.45, float(aj.get("mult_stop_bonus", 0.0)) + 0.03), 3
       )
       aj["mult_tp1_bonus"] = round(
-          max(-0.35, float(aj["mult_tp1_bonus"]) - 0.04), 3
+          max(-0.35, float(aj.get("mult_tp1_bonus", 0.0)) - 0.04), 3
       )
       aj["marge_entree_bonus"] = round(
           min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.04), 3
@@ -845,10 +887,10 @@ def executer_essais_historiques(
       )
     elif tp1_pct >= 65.0:
       aj["mult_stop_bonus"] = round(
-          max(-0.15, float(aj["mult_stop_bonus"]) - 0.01), 3
+          max(-0.15, float(aj.get("mult_stop_bonus", 0.0)) - 0.01), 3
       )
       aj["mult_tp1_bonus"] = round(
-          min(0.20, float(aj["mult_tp1_bonus"]) + 0.02), 3
+          min(0.20, float(aj.get("mult_tp1_bonus", 0.0)) + 0.02), 3
       )
       aj["marge_entree_bonus"] = round(
           max(0.0, float(aj.get("marge_entree_bonus", 0.0)) - 0.02), 3
@@ -856,7 +898,10 @@ def executer_essais_historiques(
       aj["seuil_confirmation_bonus"] = int(
           max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
       )
-  sauvegarder_memoire_disque()
+    aj["bt_derniere_bougie"] = bougie_ref
+    ajustement_applique = True
+  if ajustement_applique or avant_stats != (essais, tp1_pct, stop_pct):
+    sauvegarder_memoire_disque()
 
   res = {
       "essais": essais,
@@ -1108,9 +1153,9 @@ def calculer_zone_fib_equilibre(df: pd.DataFrame, prix_act: float) -> dict:
       "fib_618": fib_618,
       "fib_705": fib_705,
       "fib_786": fib_786,
+      "position_txt": position_txt,
       "crt_d_h": crt_d_h,
       "crt_d_l": crt_d_l,
-      "position_txt": position_txt,
   }
 
 
@@ -1407,8 +1452,8 @@ def calculer_liquidite_et_structure(
       "compression_active": compression_active,
       "score_hausse": score_hausse,
       "score_baisse": score_baisse,
-      "ema_21": ema_court,
-      "ema_50": ema_21,
+      "ema_9": ema_court,
+      "ema_21": ema_21,
       "rsi_act": rsi_act,
       "structure_txt": f"{smc['structure_label']} | {smc['evenement_smc']}",
       "ralentissement": ralentissement,
@@ -1804,105 +1849,61 @@ def evaluer_et_suivre_repli(
 
   if etat_mem["statut"] == "EN COURS (SURVEILLÉ)":
     if est_hausse:
-      if prix_v <= cible_suivie or bas_rapide <= cible_suivie:
-        etat_mem["statut"] = "REPLI ATTEINT ✓"
-        aj["repli_ok"] = int(aj.get("repli_ok", 0)) + 1
-        aj["dernier_ajustement"] = (
-            f"Repli {formater_prix(cible_suivie)} atteint ✓ → niveau validé"
-        )
-        ajouter_entree_journal({
-            "Heure": heure_paris_maintenant(),
-            "Actif": symbole,
-            "Flux": source_flux,
-            "Sens": sens_repli_txt,
-            "Entrée": formater_prix(cible_suivie),
-            "Stop": formater_prix(stop_suivi),
-            "TP1/2/3": (
-                f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
-                f" {formater_prix(tp1_v)}"
-            ),
-            "Résultat": "REPLI ATTEINT ✓",
-            "Ajustement": aj["dernier_ajustement"],
-        })
-      elif (
+      niveau_atteint = prix_v <= cible_suivie or bas_rapide <= cible_suivie
+      niveau_rate = (
           prix_v >= tp1_suivi
           or haut_rapide >= tp1_suivi
           or prix_v <= stop_suivi
           or bas_rapide <= stop_suivi
-      ):
-        etat_mem["statut"] = "REPLI RATÉ / TROP BAS ✕"
-        aj["repli_ko"] = int(aj.get("repli_ko", 0)) + 1
-        aj["marge_entree_bonus"] = round(
-            min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.05), 3
-        )
-        aj["dernier_ajustement"] = (
-            f"Repli {formater_prix(cible_suivie)} non atteint ✕ → cible"
-            " remontée & marge entrée ajustée"
-        )
-        ajouter_entree_journal({
-            "Heure": heure_paris_maintenant(),
-            "Actif": symbole,
-            "Flux": source_flux,
-            "Sens": sens_repli_txt,
-            "Entrée": formater_prix(cible_suivie),
-            "Stop": formater_prix(stop_suivi),
-            "TP1/2/3": (
-                f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
-                f" {formater_prix(tp1_v)}"
-            ),
-            "Résultat": "REPLI RATÉ / TROP BAS ✕",
-            "Ajustement": aj["dernier_ajustement"],
-        })
+      )
+      mot_ok, mot_ko = "Repli", "Repli"
+      suite_ko = " remontée & marge entrée ajustée"
     else:
-      if prix_v >= cible_suivie or haut_rapide >= cible_suivie:
-        etat_mem["statut"] = "REPLI ATTEINT ✓"
-        aj["repli_ok"] = int(aj.get("repli_ok", 0)) + 1
-        aj["dernier_ajustement"] = (
-            f"Rebond {formater_prix(cible_suivie)} atteint ✓ → niveau validé"
-        )
-        ajouter_entree_journal({
-            "Heure": heure_paris_maintenant(),
-            "Actif": symbole,
-            "Flux": source_flux,
-            "Sens": sens_repli_txt,
-            "Entrée": formater_prix(cible_suivie),
-            "Stop": formater_prix(stop_suivi),
-            "TP1/2/3": (
-                f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
-                f" {formater_prix(tp1_v)}"
-            ),
-            "Résultat": "REPLI ATTEINT ✓",
-            "Ajustement": aj["dernier_ajustement"],
-        })
-      elif (
+      niveau_atteint = prix_v >= cible_suivie or haut_rapide >= cible_suivie
+      niveau_rate = (
           prix_v <= tp1_suivi
           or bas_rapide <= tp1_suivi
           or prix_v >= stop_suivi
           or haut_rapide >= stop_suivi
-      ):
-        etat_mem["statut"] = "REPLI RATÉ / TROP BAS ✕"
-        aj["repli_ko"] = int(aj.get("repli_ko", 0)) + 1
-        aj["marge_entree_bonus"] = round(
-            min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.05), 3
-        )
-        aj["dernier_ajustement"] = (
-            f"Niveau {formater_prix(cible_suivie)} non atteint ✕ → cible"
-            " ajustée"
-        )
-        ajouter_entree_journal({
-            "Heure": heure_paris_maintenant(),
-            "Actif": symbole,
-            "Flux": source_flux,
-            "Sens": sens_repli_txt,
-            "Entrée": formater_prix(cible_suivie),
-            "Stop": formater_prix(stop_suivi),
-            "TP1/2/3": (
-                f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
-                f" {formater_prix(tp1_v)}"
-            ),
-            "Résultat": "REPLI RATÉ / TROP BAS ✕",
-            "Ajustement": aj["dernier_ajustement"],
-        })
+      )
+      mot_ok, mot_ko = "Rebond", "Niveau"
+      suite_ko = " ajustée"
+
+    resultat_journal = ""
+    if niveau_atteint:
+      etat_mem["statut"] = "REPLI ATTEINT ✓"
+      aj["repli_ok"] = int(aj.get("repli_ok", 0)) + 1
+      aj["dernier_ajustement"] = (
+          f"{mot_ok} {formater_prix(cible_suivie)} atteint ✓ → niveau validé"
+      )
+      resultat_journal = "REPLI ATTEINT ✓"
+    elif niveau_rate:
+      etat_mem["statut"] = "REPLI RATÉ / TROP BAS ✕"
+      aj["repli_ko"] = int(aj.get("repli_ko", 0)) + 1
+      aj["marge_entree_bonus"] = round(
+          min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.05), 3
+      )
+      aj["dernier_ajustement"] = (
+          f"{mot_ko} {formater_prix(cible_suivie)} non atteint ✕ → cible"
+          f"{suite_ko}"
+      )
+      resultat_journal = "REPLI RATÉ / TROP BAS ✕"
+
+    if resultat_journal:
+      ajouter_entree_journal({
+          "Heure": heure_paris_maintenant(),
+          "Actif": symbole,
+          "Flux": source_flux,
+          "Sens": sens_repli_txt,
+          "Entrée": formater_prix(cible_suivie),
+          "Stop": formater_prix(stop_suivi),
+          "TP1/2/3": (
+              f"{formater_prix(tp1_suivi)} / {formater_prix(tp1_v)} /"
+              f" {formater_prix(tp1_v)}"
+          ),
+          "Résultat": resultat_journal,
+          "Ajustement": aj["dernier_ajustement"],
+      })
 
   return {
       "cible_repli": cible_suivie,
@@ -2038,106 +2039,263 @@ def evaluer_mouvement_et_timing(
   }
 
 
-def calculer_probabilites_paliers(
-    prix_v: float,
-    entree_v: float,
-    stop_v: float,
-    tp1_v: float,
-    tp2_v: float,
-    tp3_v: float,
-    atr_g: float,
-    score_sens: int,
-    trois_validees: bool,
-    aligne_journee: bool,
-    aj_auto: dict,
-) -> dict:
-  atr_ref = max(atr_g, prix_v * 0.001, 1e-9)
-  wins = int(aj_auto.get("wins", 0))
-  losses = int(aj_auto.get("losses", 0))
-  total_clotures = wins + losses
-  taux_histo = (wins / total_clotures) if total_clotures > 0 else 0.58
-  bonus_histo = (taux_histo - 0.55) * 28.0
+SEUIL_CAS_MIN = 20
+HORIZON_REJEU = {
+    "1m": 60,
+    "5m": 48,
+    "15m": 32,
+    "1h": 24,
+    "1d": 10,
+}
 
-  bt_tp1_pct = float(aj_auto.get("bt_tp1_pct", 0.0))
-  bonus_bt = (
-      ((bt_tp1_pct - 55.0) * 0.25)
-      if int(aj_auto.get("bt_essais", 0)) > 0
-      else 0.0
-  )
 
-  bonus_structure = (
-      (score_sens - 4) * 2.5
-      + (6.0 if trois_validees else 0.0)
-      + (5.0 if aligne_journee else -4.0)
-      + bonus_histo
-      + bonus_bt
-  )
-
-  dist_entree_atr = abs(prix_v - entree_v) / atr_ref
-  if dist_entree_atr <= 0.12:
-    p_entree = 92
-  else:
-    p_entree = int(
-        round(np.clip(84.0 * np.exp(-0.55 * dist_entree_atr) + 12.0, 22, 95))
-    )
-
-  d_tp1 = abs(tp1_v - entree_v) / atr_ref
-  d_tp2 = abs(tp2_v - entree_v) / atr_ref
-  d_tp3 = abs(tp3_v - entree_v) / atr_ref
-  d_stop = max(0.15, abs(entree_v - stop_v) / atr_ref)
-
-  p_tp1 = int(
-      round(
-          np.clip(
-              74.0 * np.exp(-0.28 * max(0.0, d_tp1 - 0.35)) + bonus_structure,
-              22,
-              92,
-          )
-      )
-  )
-  p_tp2 = int(
-      round(
-          np.clip(
-              min(
-                  p_tp1 - 8,
-                  56.0 * np.exp(-0.30 * max(0.0, d_tp2 - 0.8))
-                  + bonus_structure * 0.85,
-              ),
-              12,
-              82,
-          )
-      )
-  )
-  p_tp3 = int(
-      round(
-          np.clip(
-              min(
-                  p_tp2 - 8,
-                  40.0 * np.exp(-0.28 * max(0.0, d_tp3 - 1.2))
-                  + bonus_structure * 0.70,
-              ),
-              6,
-              72,
-          )
-      )
-  )
-  p_stop = int(
-      round(
-          np.clip(
-              62.0 * np.exp(-0.58 * d_stop) - bonus_structure * 0.65 + 14.0,
-              8,
-              78,
-          )
-      )
-  )
-
+def _probas_historiques_vides(intervalle: str, horizon: int) -> dict:
   return {
-      "p_entree": p_entree,
-      "p_tp1": p_tp1,
-      "p_tp2": p_tp2,
-      "p_tp3": p_tp3,
-      "p_stop": p_stop,
+      "p_entree": None,
+      "p_tp1": None,
+      "p_tp2": None,
+      "p_tp3": None,
+      "p_stop": None,
+      "n_cas": 0,
+      "n_par_palier": {
+          "entree": 0,
+          "tp1": 0,
+          "tp2": 0,
+          "tp3": 0,
+          "stop": 0,
+      },
+      "seuil_min": SEUIL_CAS_MIN,
+      "fiable": False,
+      "horizon": int(horizon),
+      "intervalle": intervalle,
   }
+
+
+def calculer_probabilites_paliers(
+    symbole: str,
+    intervalle: str,
+    df_graph: pd.DataFrame,
+    mult_stop: float = 1.0,
+    mult_tp1: float = 1.0,
+) -> dict:
+  """Fréquences historiques mesurées par rejeu sur les bougies passées.
+
+  Pour chaque bougie i (données jusqu'à i inclus uniquement) :
+  - sens déduit d'une règle fixe et reproductible (EMA 9/21, RSI 14, bougie) ;
+  - entrée, Stop, TP1, TP2, TP3 calculés à partir de l'ATR disponible en i ;
+  - puis avancée bougie par bougie après i (horizon limité) pour voir si
+    l'entrée est touchée, puis si le Stop ou TP1/TP2/TP3 est touché d'abord.
+  Les pourcentages sont des cas favorables / nombre total de cas.
+  Utilise les indicateurs intégrés (EMAIndicator, RSIIndicator,
+  AverageTrueRange), sans la bibliothèque externe `ta`.
+  """
+  horizon = int(HORIZON_REJEU.get(intervalle, 24))
+  if df_graph is None or len(df_graph) < 45:
+    return _probas_historiques_vides(intervalle, horizon)
+
+  cle_cache = f"{symbole}|{intervalle}|{len(df_graph)}"
+  if "cache_frequences_histo" not in st.session_state:
+    st.session_state.cache_frequences_histo = {}
+  cache = st.session_state.cache_frequences_histo
+  if cle_cache in cache:
+    return cache[cle_cache]
+
+  df_ref = df_graph[["Open", "High", "Low", "Close"]].dropna().copy()
+  n = len(df_ref)
+  if n < 45:
+    res_vide = _probas_historiques_vides(intervalle, horizon)
+    cache[cle_cache] = res_vide
+    return res_vide
+
+  opens = df_ref["Open"].to_numpy(dtype=float)
+  highs = df_ref["High"].to_numpy(dtype=float)
+  lows = df_ref["Low"].to_numpy(dtype=float)
+  closes = df_ref["Close"].to_numpy(dtype=float)
+
+  atr_s = AverageTrueRange(
+      high=df_ref["High"],
+      low=df_ref["Low"],
+      close=df_ref["Close"],
+      window=14,
+  ).average_true_range()
+  ema9_s = EMAIndicator(close=df_ref["Close"], window=9).ema_indicator()
+  ema21_s = EMAIndicator(close=df_ref["Close"], window=21).ema_indicator()
+  rsi_s = RSIIndicator(close=df_ref["Close"], window=14).rsi()
+
+  atr_arr = atr_s.to_numpy(dtype=float)
+  ema9 = ema9_s.to_numpy(dtype=float)
+  ema21 = ema21_s.to_numpy(dtype=float)
+  rsi = rsi_s.to_numpy(dtype=float)
+
+  debut = 30
+  n_cas = 0
+  n_entree = 0
+  n_tp1 = 0
+  n_tp2 = 0
+  n_tp3 = 0
+  n_stop = 0
+
+  for i in range(debut, n - 1):
+    if not (
+        np.isfinite(atr_arr[i])
+        and np.isfinite(ema9[i])
+        and np.isfinite(ema21[i])
+        and np.isfinite(rsi[i])
+    ):
+      continue
+
+    score_h = 0
+    if ema9[i] > ema21[i]:
+      score_h += 1
+    if closes[i] > ema21[i]:
+      score_h += 1
+    if rsi[i] >= 50.0:
+      score_h += 1
+    if closes[i] > opens[i]:
+      score_h += 1
+    if score_h == 2:
+      continue
+    hausse = score_h >= 3
+
+    atr_i = float(atr_arr[i])
+    if atr_i <= 0:
+      atr_i = float(closes[i]) * 0.01
+    close_i = float(closes[i])
+
+    # Entrée = léger repli par rapport au close de la bougie i (même esprit
+    # que le plan : on attend un repli avant d'entrer).
+    entree_i = (
+        close_i - max(atr_i * 0.25, close_i * 0.001)
+        if hausse
+        else close_i + max(atr_i * 0.25, close_i * 0.001)
+    )
+    if entree_i <= 0:
+      continue
+
+    stop_dist = max(atr_i * float(mult_stop), entree_i * 0.0025)
+    pas_tp1 = max(atr_i * 0.65 * float(mult_tp1), entree_i * 0.002)
+    pas_suivant = max(atr_i * 0.65, entree_i * 0.002)
+
+    if hausse:
+      stop_i = entree_i - stop_dist
+      tp1_i = entree_i + pas_tp1
+      tp2_i = tp1_i + pas_suivant
+      tp3_i = tp2_i + pas_suivant
+    else:
+      stop_i = entree_i + stop_dist
+      tp1_i = entree_i - pas_tp1
+      tp2_i = tp1_i - pas_suivant
+      tp3_i = tp2_i - pas_suivant
+
+    n_cas += 1
+    entree_touchee = False
+    tp1_ok = False
+    tp2_ok = False
+    tp3_ok = False
+    stop_ok = False
+
+    fin = min(n, i + 1 + horizon)
+    for j in range(i + 1, fin):
+      if not entree_touchee:
+        if hausse:
+          if lows[j] <= entree_i:
+            entree_touchee = True
+          else:
+            continue
+        else:
+          if highs[j] >= entree_i:
+            entree_touchee = True
+          else:
+            continue
+
+      if hausse:
+        # Stop testé en premier (hypothèse prudente si Stop et TP sur la même
+        # bougie).
+        if lows[j] <= stop_i:
+          stop_ok = True
+          break
+        if highs[j] >= tp3_i:
+          tp1_ok = True
+          tp2_ok = True
+          tp3_ok = True
+          break
+        if highs[j] >= tp1_i:
+          tp1_ok = True
+        if highs[j] >= tp2_i:
+          tp2_ok = True
+      else:
+        if highs[j] >= stop_i:
+          stop_ok = True
+          break
+        if lows[j] <= tp3_i:
+          tp1_ok = True
+          tp2_ok = True
+          tp3_ok = True
+          break
+        if lows[j] <= tp1_i:
+          tp1_ok = True
+        if lows[j] <= tp2_i:
+          tp2_ok = True
+
+    if entree_touchee:
+      n_entree += 1
+    if tp1_ok:
+      n_tp1 += 1
+    if tp2_ok:
+      n_tp2 += 1
+    if tp3_ok:
+      n_tp3 += 1
+    if stop_ok:
+      n_stop += 1
+
+  # Ordre logique garanti : un TP ne peut pas être touché plus souvent que
+  # le palier précédent. On borne les compteurs (aucun chiffre inventé) :
+  # p_entree >= p_tp1 >= p_tp2 >= p_tp3.
+  n_entree = min(n_entree, n_cas)
+  n_tp1 = min(n_tp1, n_entree)
+  n_tp2 = min(n_tp2, n_tp1)
+  n_tp3 = min(n_tp3, n_tp2)
+  n_stop = min(n_stop, n_cas)
+
+  def _pct(val: int) -> float | None:
+    if n_cas <= 0:
+      return None
+    return round((val / n_cas) * 100.0, 1)
+
+  res = {
+      "p_entree": _pct(n_entree),
+      "p_tp1": _pct(n_tp1),
+      "p_tp2": _pct(n_tp2),
+      "p_tp3": _pct(n_tp3),
+      "p_stop": _pct(n_stop),
+      "n_cas": int(n_cas),
+      "n_par_palier": {
+          "entree": int(n_entree),
+          "tp1": int(n_tp1),
+          "tp2": int(n_tp2),
+          "tp3": int(n_tp3),
+          "stop": int(n_stop),
+      },
+      "seuil_min": SEUIL_CAS_MIN,
+      "fiable": bool(n_cas >= SEUIL_CAS_MIN),
+      "horizon": horizon,
+      "intervalle": intervalle,
+  }
+  cache[cle_cache] = res
+  return res
+
+
+def formater_frequence(probas: dict, cle: str, libelle: str = "") -> str:
+  """Texte honnête : pourcentage + nombre de cas, ou 'peu de cas' si n < 20."""
+  n_cas = int(probas.get("n_cas", 0) or 0)
+  seuil = int(probas.get("seuil_min", SEUIL_CAS_MIN))
+  val = probas.get(cle)
+  prefixe = f"{libelle} " if libelle else ""
+  if n_cas <= 0:
+    return f"{prefixe}—".strip()
+  if n_cas < seuil or val is None:
+    return f"{prefixe}peu de cas (n={n_cas})".strip()
+  return f"{prefixe}{float(val):.0f}% (n={n_cas})".strip()
 
 
 def mettre_a_jour_trade_virtuel(
@@ -2218,194 +2376,107 @@ def mettre_a_jour_trade_virtuel(
     tv["tp2"] = tp2_v
     tv["tp3"] = tp3_v
 
+  sens_txt = "BUY" if tv["est_hausse"] else "SELL"
   if tv["est_hausse"]:
-    if not tv["entree_touchee"] and (
-        prix_v <= tv["entree"] or bas_rapide <= tv["entree"]
-    ):
-      tv["entree_touchee"] = True
-      aj["entries_hits"] += 1
-      tv["statut"] = "EN COURS (ENTRÉE TOUCHÉE)"
-      modifie = True
+    entree_atteinte = prix_v <= tv["entree"] or bas_rapide <= tv["entree"]
+    stop_atteint = prix_v <= tv["stop"] or bas_rapide <= tv["stop"]
 
-    if tv["entree_touchee"]:
-      if not tv["tp1_ok"] and (
-          prix_v >= tv["tp1"] or haut_rapide >= tv["tp1"]
-      ):
-        tv["tp1_ok"] = True
-        aj["tp1_hits"] += 1
-        modifie = True
-      if not tv["tp2_ok"] and (
-          prix_v >= tv["tp2"] or haut_rapide >= tv["tp2"]
-      ):
-        tv["tp2_ok"] = True
-        aj["tp2_hits"] += 1
-        modifie = True
-      if prix_v >= tv["tp3"] or haut_rapide >= tv["tp3"]:
-        tv["tp3_ok"] = True
-        aj["tp3_hits"] += 1
-        tv["statut"] = "GAGNÉ (TP3)"
-        aj["wins"] += 1
-        aj["mult_stop_bonus"] = round(
-            max(-0.15, float(aj["mult_stop_bonus"]) - 0.03), 3
-        )
-        aj["mult_tp1_bonus"] = round(
-            min(0.20, float(aj.get("mult_tp1_bonus", 0.0)) + 0.02), 3
-        )
-        aj["seuil_confirmation_bonus"] = int(
-            max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
-        )
-        aj["dernier_ajustement"] = (
-            f"TP3 atteint ✓ → Stop resserré ({aj['mult_stop_bonus']:+.2f}),"
-            f" TP1 ({aj['mult_tp1_bonus']:+.2f}) & filtre assoupli"
-        )
-        ajouter_entree_journal({
-            "Heure": heure_paris_maintenant(),
-            "Actif": symbole,
-            "Flux": tv["source_flux"],
-            "Sens": "BUY",
-            "Entrée": formater_prix(tv["entree"]),
-            "Stop": formater_prix(tv["stop"]),
-            "TP1/2/3": (
-                f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
-                f" {formater_prix(tv['tp3'])}"
-            ),
-            "Résultat": "GAGNÉ TP3 ✓",
-            "Ajustement": aj["dernier_ajustement"],
-        })
-        modifie = True
-      elif prix_v <= tv["stop"] or bas_rapide <= tv["stop"]:
-        tv["statut"] = "PERDU (STOP)"
-        aj["losses"] += 1
-        aj["mult_stop_bonus"] = round(
-            min(0.60, float(aj["mult_stop_bonus"]) + 0.12), 3
-        )
-        aj["mult_tp1_bonus"] = round(
-            max(-0.35, float(aj.get("mult_tp1_bonus", 0.0)) - 0.06), 3
-        )
-        aj["seuil_confirmation_bonus"] = int(
-            min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
-        )
-        aj["marge_entree_bonus"] = round(
-            min(0.45, float(aj["marge_entree_bonus"]) + 0.08), 3
-        )
-        aj["dernier_ajustement"] = (
-            "Stop touché 🛑 → Entrée reculée, Stop élargi (+0.12), TP1"
-            f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre durci"
-            f" (+{aj['seuil_confirmation_bonus']})"
-        )
-        ajouter_entree_journal({
-            "Heure": heure_paris_maintenant(),
-            "Actif": symbole,
-            "Flux": tv["source_flux"],
-            "Sens": "BUY",
-            "Entrée": formater_prix(tv["entree"]),
-            "Stop": formater_prix(tv["stop"]),
-            "TP1/2/3": (
-                f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
-                f" {formater_prix(tv['tp3'])}"
-            ),
-            "Résultat": "PERDU STOP 🛑",
-            "Ajustement": aj["dernier_ajustement"],
-        })
-        modifie = True
-      elif tv["tp2_ok"]:
-        tv["statut"] = "EN COURS (TP2 ✓ → vise TP3)"
-      elif tv["tp1_ok"]:
-        tv["statut"] = "EN COURS (TP1 ✓ → vise TP2)"
+    def tp_atteint(niveau: float) -> bool:
+      return prix_v >= niveau or haut_rapide >= niveau
   else:
-    if not tv["entree_touchee"] and (
-        prix_v >= tv["entree"] or haut_rapide >= tv["entree"]
-    ):
-      tv["entree_touchee"] = True
-      aj["entries_hits"] += 1
-      tv["statut"] = "EN COURS (ENTRÉE TOUCHÉE)"
-      modifie = True
+    entree_atteinte = prix_v >= tv["entree"] or haut_rapide >= tv["entree"]
+    stop_atteint = prix_v >= tv["stop"] or haut_rapide >= tv["stop"]
 
-    if tv["entree_touchee"]:
-      if not tv["tp1_ok"] and (
-          prix_v <= tv["tp1"] or bas_rapide <= tv["tp1"]
-      ):
-        tv["tp1_ok"] = True
-        aj["tp1_hits"] += 1
-        modifie = True
-      if not tv["tp2_ok"] and (
-          prix_v <= tv["tp2"] or bas_rapide <= tv["tp2"]
-      ):
-        tv["tp2_ok"] = True
-        aj["tp2_hits"] += 1
-        modifie = True
-      if prix_v <= tv["tp3"] or bas_rapide <= tv["tp3"]:
-        tv["tp3_ok"] = True
-        aj["tp3_hits"] += 1
-        tv["statut"] = "GAGNÉ (TP3)"
-        aj["wins"] += 1
-        aj["mult_stop_bonus"] = round(
-            max(-0.15, float(aj["mult_stop_bonus"]) - 0.03), 3
-        )
-        aj["mult_tp1_bonus"] = round(
-            min(0.20, float(aj.get("mult_tp1_bonus", 0.0)) + 0.02), 3
-        )
-        aj["seuil_confirmation_bonus"] = int(
-            max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
-        )
-        aj["dernier_ajustement"] = (
-            f"TP3 atteint ✓ → Stop resserré ({aj['mult_stop_bonus']:+.2f}),"
-            f" TP1 ({aj['mult_tp1_bonus']:+.2f}) & filtre assoupli"
-        )
-        ajouter_entree_journal({
-            "Heure": heure_paris_maintenant(),
-            "Actif": symbole,
-            "Flux": tv["source_flux"],
-            "Sens": "SELL",
-            "Entrée": formater_prix(tv["entree"]),
-            "Stop": formater_prix(tv["stop"]),
-            "TP1/2/3": (
-                f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
-                f" {formater_prix(tv['tp3'])}"
-            ),
-            "Résultat": "GAGNÉ TP3 ✓",
-            "Ajustement": aj["dernier_ajustement"],
-        })
-        modifie = True
-      elif prix_v >= tv["stop"] or haut_rapide >= tv["stop"]:
-        tv["statut"] = "PERDU (STOP)"
-        aj["losses"] += 1
-        aj["mult_stop_bonus"] = round(
-            min(0.60, float(aj["mult_stop_bonus"]) + 0.12), 3
-        )
-        aj["mult_tp1_bonus"] = round(
-            max(-0.35, float(aj.get("mult_tp1_bonus", 0.0)) - 0.06), 3
-        )
-        aj["seuil_confirmation_bonus"] = int(
-            min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
-        )
-        aj["marge_entree_bonus"] = round(
-            min(0.45, float(aj["marge_entree_bonus"]) + 0.08), 3
-        )
-        aj["dernier_ajustement"] = (
-            "Stop touché 🛑 → Entrée reculée, Stop élargi (+0.12), TP1"
-            f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre durci"
-            f" (+{aj['seuil_confirmation_bonus']})"
-        )
-        ajouter_entree_journal({
-            "Heure": heure_paris_maintenant(),
-            "Actif": symbole,
-            "Flux": tv["source_flux"],
-            "Sens": "SELL",
-            "Entrée": formater_prix(tv["entree"]),
-            "Stop": formater_prix(tv["stop"]),
-            "TP1/2/3": (
-                f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
-                f" {formater_prix(tv['tp3'])}"
-            ),
-            "Résultat": "PERDU STOP 🛑",
-            "Ajustement": aj["dernier_ajustement"],
-        })
-        modifie = True
-      elif tv["tp2_ok"]:
-        tv["statut"] = "EN COURS (TP2 ✓ → vise TP3)"
-      elif tv["tp1_ok"]:
-        tv["statut"] = "EN COURS (TP1 ✓ → vise TP2)"
+    def tp_atteint(niveau: float) -> bool:
+      return prix_v <= niveau or bas_rapide <= niveau
+
+  if not tv["entree_touchee"] and entree_atteinte:
+    tv["entree_touchee"] = True
+    aj["entries_hits"] = int(aj.get("entries_hits", 0)) + 1
+    tv["statut"] = "EN COURS (ENTRÉE TOUCHÉE)"
+    modifie = True
+
+  if tv["entree_touchee"]:
+    if not tv["tp1_ok"] and tp_atteint(tv["tp1"]):
+      tv["tp1_ok"] = True
+      aj["tp1_hits"] = int(aj.get("tp1_hits", 0)) + 1
+      modifie = True
+    if not tv["tp2_ok"] and tp_atteint(tv["tp2"]):
+      tv["tp2_ok"] = True
+      aj["tp2_hits"] = int(aj.get("tp2_hits", 0)) + 1
+      modifie = True
+    if tp_atteint(tv["tp3"]):
+      tv["tp3_ok"] = True
+      aj["tp3_hits"] = int(aj.get("tp3_hits", 0)) + 1
+      tv["statut"] = "GAGNÉ (TP3)"
+      aj["wins"] = int(aj.get("wins", 0)) + 1
+      aj["mult_stop_bonus"] = round(
+          max(-0.15, float(aj.get("mult_stop_bonus", 0.0)) - 0.03), 3
+      )
+      aj["mult_tp1_bonus"] = round(
+          min(0.20, float(aj.get("mult_tp1_bonus", 0.0)) + 0.02), 3
+      )
+      aj["seuil_confirmation_bonus"] = int(
+          max(0, int(aj.get("seuil_confirmation_bonus", 0)) - 1)
+      )
+      aj["dernier_ajustement"] = (
+          f"TP3 atteint ✓ → Stop resserré ({aj['mult_stop_bonus']:+.2f}),"
+          f" TP1 ({aj['mult_tp1_bonus']:+.2f}) & filtre assoupli"
+      )
+      ajouter_entree_journal({
+          "Heure": heure_paris_maintenant(),
+          "Actif": symbole,
+          "Flux": tv["source_flux"],
+          "Sens": sens_txt,
+          "Entrée": formater_prix(tv["entree"]),
+          "Stop": formater_prix(tv["stop"]),
+          "TP1/2/3": (
+              f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
+              f" {formater_prix(tv['tp3'])}"
+          ),
+          "Résultat": "GAGNÉ TP3 ✓",
+          "Ajustement": aj["dernier_ajustement"],
+      })
+      modifie = True
+    elif stop_atteint:
+      tv["statut"] = "PERDU (STOP)"
+      aj["losses"] = int(aj.get("losses", 0)) + 1
+      aj["mult_stop_bonus"] = round(
+          min(0.60, float(aj.get("mult_stop_bonus", 0.0)) + 0.12), 3
+      )
+      aj["mult_tp1_bonus"] = round(
+          max(-0.35, float(aj.get("mult_tp1_bonus", 0.0)) - 0.06), 3
+      )
+      aj["seuil_confirmation_bonus"] = int(
+          min(3, int(aj.get("seuil_confirmation_bonus", 0)) + 1)
+      )
+      aj["marge_entree_bonus"] = round(
+          min(0.45, float(aj.get("marge_entree_bonus", 0.0)) + 0.08), 3
+      )
+      aj["dernier_ajustement"] = (
+          "Stop touché 🛑 → Entrée reculée, Stop élargi (+0.12), TP1"
+          f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre durci"
+          f" (+{aj['seuil_confirmation_bonus']})"
+      )
+      ajouter_entree_journal({
+          "Heure": heure_paris_maintenant(),
+          "Actif": symbole,
+          "Flux": tv["source_flux"],
+          "Sens": sens_txt,
+          "Entrée": formater_prix(tv["entree"]),
+          "Stop": formater_prix(tv["stop"]),
+          "TP1/2/3": (
+              f"{formater_prix(tv['tp1'])} / {formater_prix(tv['tp2'])} /"
+              f" {formater_prix(tv['tp3'])}"
+          ),
+          "Résultat": "PERDU STOP 🛑",
+          "Ajustement": aj["dernier_ajustement"],
+      })
+      modifie = True
+    elif tv["tp2_ok"]:
+      tv["statut"] = "EN COURS (TP2 ✓ → vise TP3)"
+    elif tv["tp1_ok"]:
+      tv["statut"] = "EN COURS (TP1 ✓ → vise TP2)"
 
   tv["maj"] = heure_paris_maintenant()
   if modifie:
@@ -2694,6 +2765,8 @@ if col_z2.button("Actualiser"):
   st.cache_data.clear()
   st.session_state.backtest_cache.clear()
   st.session_state.dernier_calcul_actif.clear()
+  st.session_state.setdefault("cache_frequences_histo", {}).clear()
+  st.session_state.setdefault("cache_tick_rapide", {}).clear()
   st.rerun()
 
 
@@ -2873,8 +2946,8 @@ def calculer_actif_auto(
       df_graph_out,
       liq["sens_brut"],
       liq["retournement_rapide"],
+      liq["ema_9"],
       liq["ema_21"],
-      liq["ema_50"],
       liq["rsi_act"],
       filtre_rsi_tendance,
       verrou_3_bougies,
@@ -3182,17 +3255,11 @@ def calculer_actif_auto(
 
   base_score = liq["score_hausse"] if hausse_b else liq["score_baisse"]
   probas = calculer_probabilites_paliers(
-      prix_v=prix_v,
-      entree_v=entree_v,
-      stop_v=stop_v,
-      tp1_v=tp1_v,
-      tp2_v=tp2_v,
-      tp3_v=tp3_v,
-      atr_g=atr_g,
-      score_sens=base_score,
-      trois_validees=trois_validees,
-      aligne_journee=aligne_journee,
-      aj_auto=suivi_virtuel,
+      symbole=symbole,
+      intervalle=cfg["intervalle"],
+      df_graph=df_graph_out,
+      mult_stop=cfg["mult_stop"],
+      mult_tp1=float(mult_tp1_effectif),
   )
 
   seuil_conf_requis = 4 + int(
@@ -3218,6 +3285,12 @@ def calculer_actif_auto(
 
   marge_alerte = max(atr_g * 0.25, prix_v * 0.0015)
 
+  freq_entree = formater_frequence(probas, "p_entree")
+  freq_tp1 = formater_frequence(probas, "p_tp1")
+  freq_tp2 = formater_frequence(probas, "p_tp2")
+  freq_tp3 = formater_frequence(probas, "p_tp3")
+  freq_stop = formater_frequence(probas, "p_stop")
+
   if hausse_b:
     invalidation_touchee = (prix_v <= stop_v) and not recalibre_apres_stop
     invalidation_proche = (not invalidation_touchee) and (
@@ -3227,19 +3300,19 @@ def calculer_actif_auto(
     )
     scenario_favori = (
         f"[{statut_confirmation} | {alignement_txt}] HAUSSE (BUY) — Entrée"
-        f" idéale {formater_prix(entree_v)} ({probas['p_entree']}%) → TP1"
-        f" {formater_prix(tp1_v)} ({probas['p_tp1']}%) → TP2"
-        f" {formater_prix(tp2_v)} ({probas['p_tp2']}%) → TP3"
-        f" {formater_prix(tp3_v)} ({probas['p_tp3']}%) | Risque Stop :"
-        f" {probas['p_stop']}%"
+        f" idéale {formater_prix(entree_v)} (fréquence historique {freq_entree})"
+        f" → TP1 {formater_prix(tp1_v)} (fréquence historique {freq_tp1}) → TP2"
+        f" {formater_prix(tp2_v)} (fréquence historique {freq_tp2}) → TP3"
+        f" {formater_prix(tp3_v)} (fréquence historique {freq_tp3}) | Fréquence"
+        f" historique Stop : {freq_stop}"
     )
     scenarios = [
         (
             "Scénario 1 (Entrée basse & BUY) : viser l'entrée idéale autour"
-            f" de {formater_prix(entree_v)} (chance {probas['p_entree']}%) puis"
-            f" TP1 {formater_prix(tp1_v)} ({probas['p_tp1']}%) → TP2"
-            f" {formater_prix(tp2_v)} ({probas['p_tp2']}%) → TP3"
-            f" {formater_prix(tp3_v)} ({probas['p_tp3']}%)."
+            f" de {formater_prix(entree_v)} (fréquence historique {freq_entree})"
+            f" puis TP1 {formater_prix(tp1_v)} (fréquence historique {freq_tp1})"
+            f" → TP2 {formater_prix(tp2_v)} (fréquence historique {freq_tp2})"
+            f" → TP3 {formater_prix(tp3_v)} (fréquence historique {freq_tp3})."
         ),
         (
             "Scénario 2 (BOS / CHoCH & OB) : surveiller"
@@ -3248,8 +3321,8 @@ def calculer_actif_auto(
         ),
         (
             "Scénario 3 (Invalidation BUY) : passage sous"
-            f" {formater_prix(stop_v)} (risque {probas['p_stop']}%) → scénario"
-            " BUY annulé."
+            f" {formater_prix(stop_v)} (fréquence historique Stop {freq_stop})"
+            " → scénario BUY annulé."
         ),
     ]
   else:
@@ -3261,19 +3334,19 @@ def calculer_actif_auto(
     )
     scenario_favori = (
         f"[{statut_confirmation} | {alignement_txt}] BAISSE (SELL) — Entrée"
-        f" idéale {formater_prix(entree_v)} ({probas['p_entree']}%) → TP1"
-        f" {formater_prix(tp1_v)} ({probas['p_tp1']}%) → TP2"
-        f" {formater_prix(tp2_v)} ({probas['p_tp2']}%) → TP3"
-        f" {formater_prix(tp3_v)} ({probas['p_tp3']}%) | Risque Stop :"
-        f" {probas['p_stop']}%"
+        f" idéale {formater_prix(entree_v)} (fréquence historique {freq_entree})"
+        f" → TP1 {formater_prix(tp1_v)} (fréquence historique {freq_tp1}) → TP2"
+        f" {formater_prix(tp2_v)} (fréquence historique {freq_tp2}) → TP3"
+        f" {formater_prix(tp3_v)} (fréquence historique {freq_tp3}) | Fréquence"
+        f" historique Stop : {freq_stop}"
     )
     scenarios = [
         (
             "Scénario 1 (Entrée haute & SELL) : viser l'entrée idéale autour"
-            f" de {formater_prix(entree_v)} (chance {probas['p_entree']}%) puis"
-            f" TP1 {formater_prix(tp1_v)} ({probas['p_tp1']}%) → TP2"
-            f" {formater_prix(tp2_v)} ({probas['p_tp2']}%) → TP3"
-            f" {formater_prix(tp3_v)} ({probas['p_tp3']}%)."
+            f" de {formater_prix(entree_v)} (fréquence historique {freq_entree})"
+            f" puis TP1 {formater_prix(tp1_v)} (fréquence historique {freq_tp1})"
+            f" → TP2 {formater_prix(tp2_v)} (fréquence historique {freq_tp2})"
+            f" → TP3 {formater_prix(tp3_v)} (fréquence historique {freq_tp3})."
         ),
         (
             "Scénario 2 (BOS / CHoCH & OB) : surveiller"
@@ -3282,8 +3355,8 @@ def calculer_actif_auto(
         ),
         (
             "Scénario 3 (Invalidation SELL) : reprise au-dessus de"
-            f" {formater_prix(stop_v)} (risque {probas['p_stop']}%) → scénario"
-            " SELL annulé."
+            f" {formater_prix(stop_v)} (fréquence historique Stop {freq_stop})"
+            " → scénario SELL annulé."
         ),
     ]
 
@@ -3306,7 +3379,7 @@ def calculer_actif_auto(
   else:
     invalidation_txt = (
         f"SCÉNARIO VALIDE — Stop / Invalidation à {formater_prix(stop_v)}"
-        f" (risque {probas['p_stop']}%) pas encore touché(e)."
+        f" (fréquence historique Stop {freq_stop}) pas encore touché(e)."
     )
 
   timing_info = evaluer_mouvement_et_timing(
@@ -3425,6 +3498,7 @@ def afficher_chiffres_live() -> dict:
   marche_info = statut_marche_actif(actif_cible, dt_actuel)
   est_ouvert = bool(marche_info["ouvert"])
   p_actif = profil_actif(actif_cible)
+
   j_info = cible_courante["journee_info"]
 
   liq_info = cible_courante["liq"]
@@ -3518,7 +3592,7 @@ def afficher_chiffres_live() -> dict:
       f"""
       <div class="{classe_timing}">
         ⏱️ <b>Moment d'entrée & TP1 :</b> {t_info['verdict_timing']}<br/>
-        ⚡ <b>Radar mouvement :</b> {t_info['etat_mvt']} | <b>Allure vers TP1 :</b> {t_info['allure_tp1']} | 🧪 <b>Essais passés ({bt_info['essais']}) :</b> TP1 réussi {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% (mémoire disque active)
+        ⚡ <b>Radar mouvement :</b> {t_info['etat_mvt']} | <b>Allure vers TP1 :</b> {t_info['allure_tp1']} | 🧪 <b>Essais passés ({bt_info['essais']}, hors spread) :</b> TP1 réussi {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% (mémoire disque active)
       </div>
       """,
       unsafe_allow_html=True,
@@ -3548,9 +3622,12 @@ def afficher_chiffres_live() -> dict:
           f"<b>{lib_double}</b> [{mode_d}] : {sv_d['statut']} (Bilan"
           f" {sv_d['wins']}W/{sv_d['losses']}L | Repli"
           f" {ri_d['repli_ok']}✓/{ri_d['repli_ko']}✕ | Essais"
-          f" {bt_d['tp1_pct']}% TP1 | Entrée {pr_d['p_entree']}% • TP1"
-          f" {pr_d['p_tp1']}% • TP2 {pr_d['p_tp2']}% • TP3 {pr_d['p_tp3']}% •"
-          f" Stop {pr_d['p_stop']}%)"
+          f" {bt_d['tp1_pct']}% TP1 | Fréq. histo. Entrée"
+          f" {formater_frequence(pr_d, 'p_entree')} • TP1"
+          f" {formater_frequence(pr_d, 'p_tp1')} • TP2"
+          f" {formater_frequence(pr_d, 'p_tp2')} • TP3"
+          f" {formater_frequence(pr_d, 'p_tp3')} • Stop"
+          f" {formater_frequence(pr_d, 'p_stop')})"
           f"<br/><span style='font-size:0.84rem;color:#93c5fd;'>"
           f"Réglages auto {lib_double} → "
           f"<code>mult_stop_bonus</code>: <b>{stop_b:+.2f}</b> | "
@@ -3618,7 +3695,7 @@ def afficher_chiffres_live() -> dict:
     st.markdown(
         f"""
         <div class="box-tp3-done">
-          🎯 <b>{cible_courante['note_paliers']}</b> ({cible_courante['etat_niveaux_txt']}) — TP2 : {formater_prix(tp2_auto)} ({probas['p_tp2']}%) | TP3 : {formater_prix(tp3_auto)} ({probas['p_tp3']}%)
+          🎯 <b>{cible_courante['note_paliers']}</b> ({cible_courante['etat_niveaux_txt']}) — TP2 : {formater_prix(tp2_auto)} ({formater_frequence(probas, 'p_tp2')}) | TP3 : {formater_prix(tp3_auto)} ({formater_frequence(probas, 'p_tp3')})
         </div>
         """,
         unsafe_allow_html=True,
@@ -3628,7 +3705,8 @@ def afficher_chiffres_live() -> dict:
       f"""
       <div class="box-favori">
         ⭐ <b>Scénario favorisé (le plus probable) :</b> {cible_courante['scenario_favori']}<br/>
-        <span style="font-size:0.85rem;color:#93c5fd;">Suivi niveaux : <b>{cible_courante['etat_niveaux_txt']}</b> | {p_actif['focus']}</span>
+        <span style="font-size:0.85rem;color:#93c5fd;">Suivi niveaux : <b>{cible_courante['etat_niveaux_txt']}</b> | {p_actif['focus']}</span><br/>
+        <span style="font-size:0.8rem;color:#94a3b8;">Fréquences = rejeu historique sur {probas['intervalle']} ({probas['n_cas']} cas, horizon {probas['horizon']} bougies ; « peu de cas » si moins de {probas['seuil_min']} cas ; hors spread et frais).</span>
       </div>
       """,
       unsafe_allow_html=True,
@@ -3670,11 +3748,11 @@ def afficher_chiffres_live() -> dict:
         {tag_html} {conf_badge}
         <b>{liq_info['structure_txt']}</b> — {etat_3b_txt}
         <div class="chips">
-          <div class="chip">🎯 <b>Entrée idéale ({probas['p_entree']}% chance) :</b> {formater_prix(entree_auto)} <span style="color:#93c5fd;">({cible_courante['etat_entree_txt']})</span></div>
-          <div class="chip">🛑 <b>Stop ({probas['p_stop']}% risque) :</b> {formater_prix(stop_auto)}</div>
-          <div class="chip">🎯 <b>TP1 ancré 1h {'✓' if cible_courante['tp1_atteint'] else ''} ({probas['p_tp1']}% chance) :</b> {formater_prix(tp1_auto)}</div>
-          <div class="chip">🔁 <b>TP2 {'✓' if cible_courante['tp2_atteint'] else ''} ({probas['p_tp2']}% chance) :</b> {formater_prix(tp2_auto)}</div>
-          <div class="chip">⚡ <b>TP3 {'✓' if cible_courante['tp3_franchi'] else ''} ({probas['p_tp3']}% chance) :</b> {formater_prix(tp3_auto)}</div>
+          <div class="chip">🎯 <b>Entrée idéale (fréq. histo. {formater_frequence(probas, 'p_entree')}) :</b> {formater_prix(entree_auto)} <span style="color:#93c5fd;">({cible_courante['etat_entree_txt']})</span></div>
+          <div class="chip">🛑 <b>Stop (fréq. histo. {formater_frequence(probas, 'p_stop')}) :</b> {formater_prix(stop_auto)}</div>
+          <div class="chip">🎯 <b>TP1 ancré 1h {'✓' if cible_courante['tp1_atteint'] else ''} (fréq. histo. {formater_frequence(probas, 'p_tp1')}) :</b> {formater_prix(tp1_auto)}</div>
+          <div class="chip">🔁 <b>TP2 {'✓' if cible_courante['tp2_atteint'] else ''} (fréq. histo. {formater_frequence(probas, 'p_tp2')}) :</b> {formater_prix(tp2_auto)}</div>
+          <div class="chip">⚡ <b>TP3 {'✓' if cible_courante['tp3_franchi'] else ''} (fréq. histo. {formater_frequence(probas, 'p_tp3')}) :</b> {formater_prix(tp3_auto)}</div>
           <div class="chip">📉 <b>Repli / Descente :</b> {formater_prix(ri['cible_repli'])} <span style="color:#fbbf24;">({ri['statut_repli']})</span></div>
           <div class="chip">✅ <b>Limite auto (= TP1) :</b> {formater_prix(lim_auto)}</div>
           <div class="chip">🕯️ <b>Bougie :</b> {liq_info['lecture_bougie']}</div>
@@ -3778,17 +3856,18 @@ def afficher_chiffres_live() -> dict:
       "Prix direct",
       formater_prix(prix_act),
       delta=(
-          f"Entrée : {formater_prix(entree_auto)} ({probas['p_entree']}%)"
+          f"Entrée : {formater_prix(entree_auto)} (fréq. histo."
+          f" {formater_frequence(probas, 'p_entree')})"
       ),
       delta_color="off",
   )
   m2.metric(
-      f"TP1 ({probas['p_tp1']}% chance)",
+      f"TP1 (fréq. histo. {formater_frequence(probas, 'p_tp1')})",
       formater_prix(lim_auto),
       delta=f"+{cible_courante['gain_eur']:.2f} € net visés",
   )
   m3.metric(
-      f"Stop ({probas['p_stop']}% risque)",
+      f"Stop (fréq. histo. {formater_frequence(probas, 'p_stop')})",
       formater_prix(stop_auto),
       delta=f"-{cible_courante['risque_eur']:.2f} € max",
       delta_color="inverse",
@@ -3801,9 +3880,11 @@ def afficher_chiffres_live() -> dict:
   )
 
   st.caption(
-      "⚠️ Les pourcentages affichés sont des scores heuristiques (structure,"
-      " ATR, historique), pas des probabilités statistiquement calibrées."
-      " Aide à la lecture, pas un conseil en investissement."
+      "⚠️ Les pourcentages sont des fréquences mesurées sur l'historique"
+      " récent (le nombre de cas est affiché à côté). Le passé ne garantit"
+      " pas l'avenir. Ce n'est pas un conseil en investissement. Le rejeu"
+      " ne tient pas compte du spread ni des frais : les fréquences réelles"
+      " sont un peu plus basses."
   )
 
   return cible_courante
