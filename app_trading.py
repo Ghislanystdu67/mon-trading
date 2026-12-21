@@ -1,3 +1,4 @@
+import copy
 from datetime import datetime, time
 import json
 from pathlib import Path
@@ -739,6 +740,7 @@ AJUSTEMENTS_DEFAUTS = {
     "bt_tp1_pct": 0.0,
     "bt_stop_pct": 0.0,
     "bt_derniere_bougie": "",
+    "figures_stats": {},
     "dernier_ajustement": "Apprentissage continu actif (Yahoo + repère XTB)",
 }
 
@@ -755,7 +757,8 @@ def obtenir_ajustement_auto(cle_mem: str) -> dict:
     aj = {}
     ajustements[cle_mem] = aj
   for cle, defaut in AJUSTEMENTS_DEFAUTS.items():
-    aj.setdefault(cle, defaut)
+    if cle not in aj:
+      aj[cle] = copy.deepcopy(defaut)
   return aj
 
 def executer_essais_historiques(
@@ -980,6 +983,624 @@ def analyser_anatomie_bougies(df: pd.DataFrame) -> dict:
       ),
       "biais_bougie": 0,
       "ratio_corps_pct": ratio_corps_pct,
+  }
+
+
+PERTE_PREVUE_PCT_MAX = 1.0
+STOPS_JOUR_REDUCTION = 1
+STOPS_JOUR_ARRET = 2
+
+
+def _pivots_swing(
+    highs: np.ndarray, lows: np.ndarray, ordre: int = 2
+) -> tuple[list[int], list[int]]:
+  """Indices des sommets et creux locaux (sur bougies fermées)."""
+  n = len(highs)
+  pics: list[int] = []
+  creux: list[int] = []
+  for i in range(ordre, n - ordre):
+    # Strict à gauche, tolérant à droite : un plateau ne donne qu'un pivot.
+    gauche_h = highs[i - ordre : i]
+    droite_h = highs[i + 1 : i + ordre + 1]
+    if highs[i] > float(np.max(gauche_h)) and highs[i] >= float(np.max(droite_h)):
+      pics.append(i)
+    gauche_l = lows[i - ordre : i]
+    droite_l = lows[i + 1 : i + ordre + 1]
+    if lows[i] < float(np.min(gauche_l)) and lows[i] <= float(np.min(droite_l)):
+      creux.append(i)
+  return pics, creux
+
+
+def detecter_figures_reversement(
+    df: pd.DataFrame,
+    atr_v: float,
+    prix_act: float,
+    stats_figures: dict | None = None,
+) -> dict:
+  """Détecte les figures de retournement (Top 10) sur les dernières bougies.
+
+  Chaque figure rend un biais (+1 haussier / -1 baissier), un neckline et un
+  extremum. Le neckline sert de niveau d'invalidation (Stop). L'historique
+  mémorisé par figure (`stats_figures`) réduit son poids si elle échoue
+  souvent : l'application « apprend » des résultats passés.
+  """
+  vide = {
+      "figures": [],
+      "biais": 0.0,
+      "resume": "Aucune figure de retournement nette",
+      "noms_haussiers": [],
+      "noms_baissiers": [],
+      "plus_bas_haussier": None,
+      "plus_haut_baissier": None,
+  }
+  if df is None or len(df) < 20:
+    return vide
+
+  fen = df.tail(min(len(df), 90))
+  highs = fen["High"].to_numpy(dtype=float)
+  lows = fen["Low"].to_numpy(dtype=float)
+  closes = fen["Close"].to_numpy(dtype=float)
+  n = len(closes)
+  atr = max(float(atr_v), prix_act * 0.0015, 1e-9)
+  tol = max(atr * 0.55, prix_act * 0.0025)
+
+  # Pivots sur les bougies fermées (la dernière bougie peut encore bouger).
+  pics, creux = _pivots_swing(highs[:-1], lows[:-1], ordre=2)
+  figures: list[dict] = []
+
+  def ajouter(
+      nom: str,
+      biais: int,
+      statut: str,
+      niveau: float,
+      extremum: float,
+      phrase: str,
+  ) -> None:
+    if any(f["nom"] == nom for f in figures):
+      return
+    poids = 1.0
+    fiab_txt = "pas encore d'historique"
+    s = (stats_figures or {}).get(nom)
+    if isinstance(s, dict):
+      ok = int(s.get("ok", 0))
+      ko = int(s.get("ko", 0))
+      if ok + ko >= 3:
+        fiab = ok / float(ok + ko)
+        poids = float(np.clip((fiab - 0.35) / 0.30, 0.0, 1.0))
+        fiab_txt = f"historique {ok}✓/{ko}✕"
+    figures.append({
+        "nom": nom,
+        "biais": biais,
+        "statut": statut,
+        "niveau": float(niveau),
+        "extremum": float(extremum),
+        "phrase": phrase,
+        "poids": poids,
+        "fiabilite_txt": fiab_txt,
+    })
+
+  # --- Sommets : triple sommet, épaule-tête-épaule, double sommet ---
+  if len(pics) >= 2:
+    i2, i3 = pics[-2], pics[-1]
+    h2, h3 = float(highs[i2]), float(highs[i3])
+    creux_23 = float(np.min(lows[i2 : i3 + 1]))
+    if len(pics) >= 3:
+      i1 = pics[-3]
+      h1 = float(highs[i1])
+      creux_12 = float(np.min(lows[i1 : i2 + 1]))
+      if (
+          abs(h3 - h1) <= tol
+          and abs(h2 - h1) <= tol
+          and creux_12 <= min(h1, h2) - atr * 0.6
+          and creux_23 <= min(h2, h3) - atr * 0.6
+      ):
+        neck = min(creux_12, creux_23)
+        ajouter(
+            "Triple sommet",
+            -1,
+            "validée" if prix_act < neck else "en formation",
+            neck,
+            max(h1, h2, h3),
+            "Triple sommet : trois échecs au même niveau → baisse probable.",
+        )
+      elif (
+          h2 >= max(h1, h3) + tol * 0.8
+          and abs(h1 - h3) <= tol * 1.3
+          and creux_12 <= min(h1, h2) - atr * 0.6
+          and creux_23 <= min(h2, h3) - atr * 0.6
+      ):
+        neck = min(creux_12, creux_23)
+        ajouter(
+            "Épaule-tête-épaule",
+            -1,
+            "validée" if prix_act < neck else "en formation",
+            neck,
+            h2,
+            "Épaule-tête-épaule : la tête domine, le neckline cède → baisse.",
+        )
+    if not any(f["biais"] == -1 for f in figures):
+      if abs(h3 - h2) <= tol and creux_23 <= min(h2, h3) - atr * 0.6:
+        ajouter(
+            "Double sommet",
+            -1,
+            "validée" if prix_act < creux_23 else "en formation",
+            creux_23,
+            max(h2, h3),
+            "Double sommet : deux échecs au même sommet → baisse si le creux cède.",
+        )
+
+  # --- Creux : triple creux, épaule-tête-épaule inversée, double creux ---
+  if len(creux) >= 2:
+    j2, j3 = creux[-2], creux[-1]
+    b2, b3 = float(lows[j2]), float(lows[j3])
+    sommet_23 = float(np.max(highs[j2 : j3 + 1]))
+    if len(creux) >= 3:
+      j1 = creux[-3]
+      b1 = float(lows[j1])
+      sommet_12 = float(np.max(highs[j1 : j2 + 1]))
+      if (
+          abs(b3 - b1) <= tol
+          and abs(b2 - b1) <= tol
+          and sommet_12 >= max(b1, b2) + atr * 0.6
+          and sommet_23 >= max(b2, b3) + atr * 0.6
+      ):
+        neck = max(sommet_12, sommet_23)
+        ajouter(
+            "Triple creux",
+            1,
+            "validée" if prix_act > neck else "en formation",
+            neck,
+            min(b1, b2, b3),
+            "Triple creux : trois appuis au même niveau → hausse probable.",
+        )
+      elif (
+          b2 <= min(b1, b3) - tol * 0.8
+          and abs(b1 - b3) <= tol * 1.3
+          and sommet_12 >= max(b1, b2) + atr * 0.6
+          and sommet_23 >= max(b2, b3) + atr * 0.6
+      ):
+        neck = max(sommet_12, sommet_23)
+        ajouter(
+            "Épaule-tête-épaule inversée",
+            1,
+            "validée" if prix_act > neck else "en formation",
+            neck,
+            b2,
+            "Épaule-tête-épaule inversée : la tête plonge, le neckline cède → hausse.",
+        )
+    if not any(f["biais"] == 1 for f in figures):
+      if abs(b3 - b2) <= tol and sommet_23 >= max(b2, b3) + atr * 0.6:
+        ajouter(
+            "Double creux",
+            1,
+            "validée" if prix_act > sommet_23 else "en formation",
+            sommet_23,
+            min(b2, b3),
+            "Double creux : deux appuis au même niveau → hausse si le sommet cède.",
+        )
+
+  # --- Coins (wedges) : bornes qui se resserrent ---
+  if len(pics) >= 2 and len(creux) >= 2:
+    jp1, jp2 = pics[-2], pics[-1]
+    jc1, jc2 = creux[-2], creux[-1]
+    if jp2 >= n - 18 and jc2 >= n - 18 and jp2 > jp1 and jc2 > jc1:
+      pente_h = (highs[jp2] - highs[jp1]) / float(jp2 - jp1)
+      pente_l = (lows[jc2] - lows[jc1]) / float(jc2 - jc1)
+      if (
+          abs(highs[jp2] - highs[jp1]) > atr * 0.4
+          and abs(lows[jc2] - lows[jc1]) > atr * 0.4
+      ):
+        ref = min(jp1, jc1)
+        res_ref = float(highs[jp1]) + pente_h * (ref - jp1)
+        sup_ref = float(lows[jc1]) + pente_l * (ref - jc1)
+        res_last = float(highs[jp1]) + pente_h * (n - 1 - jp1)
+        sup_last = float(lows[jc1]) + pente_l * (n - 1 - jc1)
+        ecart_ref = res_ref - sup_ref
+        ecart_last = res_last - sup_last
+        if pente_h > 0 and pente_l > 0 and ecart_ref > 0 and 0 < ecart_last < ecart_ref * 0.85:
+          ajouter(
+              "Coin ascendant (rising wedge)",
+              -1,
+              "validée" if prix_act < sup_last else "en formation",
+              sup_last,
+              float(max(highs[jp1], highs[jp2])),
+              "Coin ascendant : hausse qui s'essouffle → cassure du support = baisse.",
+          )
+        if pente_h < 0 and pente_l < 0 and ecart_ref > 0 and 0 < ecart_last < ecart_ref * 0.85:
+          ajouter(
+              "Coin descendant (falling wedge)",
+              1,
+              "validée" if prix_act > res_last else "en formation",
+              res_last,
+              float(min(lows[jc1], lows[jc2])),
+              "Coin descendant : baisse qui s'essouffle → cassure de la résistance = hausse.",
+          )
+
+  # --- Arrondi par le bas (rounding bottom) ---
+  if n >= 30:
+    fen_r = closes[-36:] if n >= 36 else closes
+    m = len(fen_r)
+    xr = np.arange(m, dtype=float)
+    try:
+      a_r, b_r, _c_r = np.polyfit(xr, fen_r, 2)
+    except Exception:
+      a_r, b_r = 0.0, 0.0
+    if a_r > 0:
+      sommet_courbe = -b_r / (2.0 * a_r)
+      if 0.25 * m <= sommet_courbe <= 0.75 * m:
+        y_min = float(np.min(fen_r))
+        if fen_r[-1] > y_min + atr * 0.5 and fen_r[-1] > fen_r[0] - atr * 0.2:
+          largeur = max(2, m // 3)
+          neck = float(np.max(highs[-m:][:largeur]))
+          ajouter(
+              "Arrondi par le bas (rounding bottom)",
+              1,
+              "validée" if prix_act > neck else "en formation",
+              neck,
+              float(np.min(lows[-m:])),
+              "Arrondi par le bas : creux en U, retournement lent vers le haut.",
+          )
+
+  # --- Sommet élargi (broadening top) ---
+  if len(pics) >= 3 and len(creux) >= 3:
+    hp = [float(highs[i]) for i in pics[-3:]]
+    lp = [float(lows[i]) for i in creux[-3:]]
+    if (
+        hp[1] > hp[0] + atr * 0.3
+        and hp[2] > hp[1] + atr * 0.3
+        and lp[1] < lp[0] - atr * 0.3
+        and lp[2] < lp[1] - atr * 0.3
+    ):
+      ajouter(
+          "Sommet élargi (broadening top)",
+          -1,
+          "validée" if prix_act < lp[2] else "en formation",
+          lp[2],
+          hp[2],
+          "Sommet élargi : hauts qui montent, bas qui descendent → baisse probable.",
+      )
+
+  if not figures:
+    return vide
+
+  figures.sort(key=lambda f: 0 if f["statut"] == "validée" else 1)
+  figures = figures[:3]
+  poids_total = sum(f["poids"] for f in figures if f["poids"] > 0)
+  biais = (
+      sum(f["biais"] * f["poids"] for f in figures) / poids_total
+      if poids_total > 0
+      else 0.0
+  )
+  haussiers = [
+      f for f in figures if f["biais"] == 1 and f["poids"] > 0
+  ]
+  baissiers = [
+      f for f in figures if f["biais"] == -1 and f["poids"] > 0
+  ]
+  resume = " | ".join(
+      f"{f['nom']} ({f['statut']}, neckline {formater_prix(f['niveau'])})"
+      for f in figures
+  )
+  return {
+      "figures": figures,
+      "biais": round(float(biais), 2),
+      "resume": resume,
+      "noms_haussiers": [f["nom"] for f in haussiers],
+      "noms_baissiers": [f["nom"] for f in baissiers],
+      "plus_bas_haussier": (
+          min(f["extremum"] for f in haussiers) if haussiers else None
+      ),
+      "plus_haut_baissier": (
+          max(f["extremum"] for f in baissiers) if baissiers else None
+      ),
+  }
+
+
+def ajuster_stop_selon_figures(
+    hausse_b: bool,
+    entree_v: float,
+    stop_v: float,
+    dist_s: float,
+    atr_g: float,
+    prix_v: float,
+    figures_info: dict,
+) -> tuple[float, str]:
+  """Place le Stop derrière la figure de retournement détectée.
+
+  - Figure dans le sens du trade : Stop derrière son extremum (bas de la
+    figure pour un BUY, haut pour un SELL).
+  - Figure opposée en formation : Stop resserré derrière son neckline (sa
+    cassure confirme le retournement).
+  """
+  figures = [
+      f
+      for f in (figures_info or {}).get("figures", [])
+      if float(f.get("poids", 1.0)) > 0
+  ]
+  if not figures:
+    return stop_v, ""
+  marge = max(atr_g * 0.25, prix_v * 0.0012)
+  dist_min = max(atr_g * 0.45, prix_v * 0.0015)
+  dist_max = max(dist_s * 1.6, dist_min * 1.1)
+  sens_fig = 1 if hausse_b else -1
+  meme_sens = [f for f in figures if int(f.get("biais", 0)) == sens_fig]
+  oppose = [f for f in figures if int(f.get("biais", 0)) == -sens_fig]
+  oppose.sort(key=lambda f: 0 if f.get("statut") == "validée" else 1)
+
+  for f in meme_sens:
+    extremum = f.get("extremum")
+    if extremum is None:
+      continue
+    cible = float(extremum) - marge if hausse_b else float(extremum) + marge
+    distance = (entree_v - cible) if hausse_b else (cible - entree_v)
+    if dist_min <= distance <= dist_max:
+      stop_v = max(0.0001, cible)
+      cote = "sous le bas" if hausse_b else "au-dessus du haut"
+      return stop_v, (
+          f"Stop placé {cote} de la figure « {f['nom']} »"
+          f" ({formater_prix(stop_v)})"
+      )
+
+  for f in oppose:
+    niveau = f.get("niveau")
+    if niveau is None:
+      continue
+    cible = float(niveau) - marge if hausse_b else float(niveau) + marge
+    distance = (entree_v - cible) if hausse_b else (cible - entree_v)
+    if not (dist_min <= distance <= dist_max * 0.9):
+      continue
+    if hausse_b and cible > stop_v:
+      return max(0.0001, cible), (
+          f"Stop resserré sous le neckline de « {f['nom']} » : cassure ="
+          " retournement confirmé"
+      )
+    if (not hausse_b) and cible < stop_v:
+      return cible, (
+          f"Stop resserré au-dessus du neckline de « {f['nom']} » : cassure ="
+          " retournement confirmé"
+      )
+  return stop_v, ""
+
+
+def enregistrer_resultat_figures(
+    aj: dict, noms: list, gagne: bool
+) -> None:
+  """Met à jour l'historique réussite/échec de chaque figure (apprentissage)."""
+  stats = aj.get("figures_stats")
+  if not isinstance(stats, dict):
+    stats = {}
+    aj["figures_stats"] = stats
+  cle = "ok" if gagne else "ko"
+  for nom in noms or []:
+    s = stats.get(nom)
+    if not isinstance(s, dict):
+      s = {"ok": 0, "ko": 0}
+      stats[nom] = s
+    s[cle] = int(s.get(cle, 0)) + 1
+
+
+def compter_stops_du_jour(journal_virtuel: list, date_txt: str) -> int:
+  """Nombre de Stop Loss touchés aujourd'hui (journal virtuel, tous actifs)."""
+  total = 0
+  for e in journal_virtuel or []:
+    if not isinstance(e, dict):
+      continue
+    if str(e.get("Date", "")) != date_txt:
+      continue
+    if str(e.get("Résultat", "")).startswith("PERDU STOP"):
+      total += 1
+  return total
+
+
+def evaluer_regles_avant_trade(
+    est_hausse: bool,
+    prix_v: float,
+    entree_v: float,
+    stop_v: float,
+    atr_g: float,
+    df_graph: pd.DataFrame,
+    figures_info: dict,
+    signal_confirme: bool,
+    invalidation_touchee: bool,
+    invalidation_proche: bool,
+    tp1_atteint: bool,
+    risque_eur: float,
+    reservoir: float,
+    risque_pct: float,
+    stops_du_jour: int,
+) -> dict:
+  """Règles « Avant le trade suivant » (Hyvirtus) appliquées au plan.
+
+  1. Règle d'entrée relue : si c'est non, pas de trade (et pas de FOMO).
+  2. Ne jamais risquer plus que la perte prévue (plafond de 1 % du capital).
+  3. Après un Stop Loss : moins de trades (taille ÷ 2) ; après deux : repos.
+  """
+  sens_fig = 1 if est_hausse else -1
+
+  # --- Piège 1 : FOMO (courir après une grosse bougie déjà partie) ---
+  fomo = False
+  fomo_txt = ""
+  if df_graph is not None and len(df_graph) >= 2:
+    opens_g = df_graph["Open"].to_numpy(dtype=float)
+    highs_g = df_graph["High"].to_numpy(dtype=float)
+    lows_g = df_graph["Low"].to_numpy(dtype=float)
+    closes_g = df_graph["Close"].to_numpy(dtype=float)
+    corps = abs(closes_g[-1] - opens_g[-1])
+    amplitude = max(highs_g[-1] - lows_g[-1], 0.0)
+    bougie_sens = (
+        (closes_g[-1] >= opens_g[-1])
+        if est_hausse
+        else (closes_g[-1] <= opens_g[-1])
+    )
+    impulsive = bool(
+        bougie_sens and (corps >= atr_g * 1.0 or amplitude >= atr_g * 1.5)
+    )
+    etendu = bool(
+        (prix_v - entree_v) >= atr_g * 0.55
+        if est_hausse
+        else (entree_v - prix_v) >= atr_g * 0.55
+    )
+    if impulsive and etendu:
+      fomo = True
+      fomo_txt = (
+          "Bougie impulsive déjà partie loin de l'entrée idéale : ne pas courir"
+          " après (FOMO). Rater un mouvement ne coûte rien ; attendre le repli"
+          f" vers {formater_prix(entree_v)}."
+      )
+
+  # --- Figures de retournement opposées au sens du trade ---
+  figures = [
+      f
+      for f in (figures_info or {}).get("figures", [])
+      if float(f.get("poids", 1.0)) > 0
+  ]
+  oppose_validee = [
+      f["nom"]
+      for f in figures
+      if int(f.get("biais", 0)) == -sens_fig and f.get("statut") == "validée"
+  ]
+  oppose_formation = [
+      f["nom"]
+      for f in figures
+      if int(f.get("biais", 0)) == -sens_fig and f.get("statut") != "validée"
+  ]
+  meme_sens = [
+      f["nom"] for f in figures if int(f.get("biais", 0)) == sens_fig
+  ]
+  conflit_valide = bool(oppose_validee)
+  if oppose_validee:
+    conflit_txt = (
+        "Figure de retournement validée contre le sens du trade"
+        f" ({', '.join(oppose_validee)}) : pas de trade."
+    )
+  elif oppose_formation:
+    conflit_txt = (
+        f"Figure opposée en formation ({', '.join(oppose_formation)}) : Stop"
+        " placé derrière son neckline, prudence."
+    )
+  else:
+    conflit_txt = ""
+
+  # --- Règle 1 : règle d'entrée relue ---
+  raisons = []
+  if not signal_confirme:
+    raisons.append("signal pas encore confirmé")
+  if invalidation_touchee:
+    raisons.append("Stop / invalidation touché")
+  if invalidation_proche:
+    raisons.append("zone fragile, Stop proche")
+  if tp1_atteint:
+    raisons.append("TP1 déjà atteint, entrée initiale dépassée")
+  if fomo:
+    raisons.append("FOMO : bougie impulsive déjà partie, attendre le repli")
+  if conflit_valide:
+    raisons.append(
+        "figure de retournement validée contre le sens"
+        f" ({', '.join(oppose_validee)})"
+    )
+  regle_entree_ok = not raisons
+  if regle_entree_ok:
+    texte_entree = (
+        "OUI : signal confirmé, prix dans la zone d'entrée, aucune figure"
+        " validée contre le sens."
+    )
+    if meme_sens:
+      texte_entree += f" Figure(s) dans le sens : {', '.join(meme_sens)}."
+    if oppose_formation:
+      texte_entree += f" {conflit_txt}"
+  else:
+    texte_entree = "NON : " + " ; ".join(raisons) + "."
+
+  # --- Règle 2 : ne pas risquer plus que la perte prévue ---
+  pct_planifie = min(float(risque_pct), PERTE_PREVUE_PCT_MAX)
+  perte_prevue_eur = max(0.0, float(reservoir)) * (pct_planifie / 100.0)
+  facteur_perte = perte_prevue_eur / max(float(risque_eur), 1e-9)
+  facteur_perte = float(np.clip(facteur_perte, 0.0, 1.0))
+  texte_perte = (
+      f"Perte prévue max : {perte_prevue_eur:.2f} € ({pct_planifie:g} % du"
+      f" capital) — Stop à {formater_prix(stop_v)}, la taille est calculée"
+      " pour ne jamais risquer plus."
+  )
+  if float(risque_pct) > PERTE_PREVUE_PCT_MAX + 1e-9:
+    texte_perte += (
+        f" Réglage à {float(risque_pct):g} % plafonné à"
+        f" {PERTE_PREVUE_PCT_MAX:g} %."
+    )
+  regle_perte_ok = bool(perte_prevue_eur > 0 and abs(entree_v - stop_v) > 0)
+
+  # --- Règle 3 : Stop Loss touché aujourd'hui (anti-revanche) ---
+  if stops_du_jour >= STOPS_JOUR_ARRET:
+    texte_revanche = (
+        f"{stops_du_jour} Stop Loss aujourd'hui → aucun trade de plus"
+        " aujourd'hui. Repos."
+    )
+    facteur_revanche = 0.0
+  elif stops_du_jour >= STOPS_JOUR_REDUCTION:
+    texte_revanche = (
+        f"{stops_du_jour} Stop Loss aujourd'hui → moins de trades et taille"
+        " divisée par 2."
+    )
+    facteur_revanche = 0.5
+  else:
+    texte_revanche = "Aucun Stop Loss aujourd'hui : tu peux suivre le plan."
+    facteur_revanche = 1.0
+  regle_revanche_ok = stops_du_jour < STOPS_JOUR_REDUCTION
+
+  raisons_blocage = list(raisons)
+  if stops_du_jour >= STOPS_JOUR_ARRET:
+    raisons_blocage.append(
+        f"{stops_du_jour} Stop Loss aujourd'hui (règle anti-revanche : repos)"
+    )
+  trade_autorise = bool(
+      regle_entree_ok and stops_du_jour < STOPS_JOUR_ARRET
+  )
+  facteur_taille = (
+      facteur_perte * facteur_revanche if trade_autorise else 0.0
+  )
+
+  regles = [
+      {
+          "n": 1,
+          "titre": "Règle d'entrée relue",
+          "ok": bool(regle_entree_ok),
+          "phrase": "Tu relis ta règle d'entrée. Si c'est non, pas de trade.",
+          "texte": texte_entree,
+      },
+      {
+          "n": 2,
+          "titre": "Perte prévue",
+          "ok": bool(regle_perte_ok),
+          "phrase": (
+              "Si c'est oui, tu ne risques pas plus que ta perte prévue."
+          ),
+          "texte": texte_perte,
+      },
+      {
+          "n": 3,
+          "titre": "Stop Loss & émotion",
+          "ok": bool(regle_revanche_ok),
+          "phrase": (
+              "Si ce Stop Loss t'a énervé, tu prends moins de trades ce"
+              " jour-là, ou aucun."
+          ),
+          "texte": texte_revanche,
+      },
+  ]
+
+  return {
+      "fomo": fomo,
+      "fomo_txt": fomo_txt,
+      "conflit_valide": conflit_valide,
+      "conflit_txt": conflit_txt,
+      "regle_entree_ok": regle_entree_ok,
+      "regle_perte_ok": regle_perte_ok,
+      "regle_revanche_ok": regle_revanche_ok,
+      "trade_autorise": trade_autorise,
+      "raison_blocage": " ; ".join(raisons_blocage),
+      "facteur_taille": float(facteur_taille),
+      "perte_prevue_eur": float(perte_prevue_eur),
+      "stops_du_jour": int(stops_du_jour),
+      "regles": regles,
   }
 
 
@@ -2313,6 +2934,7 @@ def mettre_a_jour_trade_virtuel(
     haut_rapide: float,
     bas_rapide: float,
     offset_repere: float,
+    figures_actives: list[str] | None = None,
     df_calc: pd.DataFrame | None = None,
 ) -> dict:
   aj = obtenir_ajustement_auto(cle_mem)
@@ -2347,6 +2969,7 @@ def mettre_a_jour_trade_virtuel(
         "tp1_ok": False,
         "tp2_ok": False,
         "tp3_ok": False,
+        "figures_actives": list(figures_actives or []),
         "maj": heure_paris_maintenant(),
     }
     tv["t_ref"] = (
@@ -2423,7 +3046,9 @@ def mettre_a_jour_trade_virtuel(
           f"TP3 atteint ✓ → Stop resserré ({aj['mult_stop_bonus']:+.2f}),"
           f" TP1 ({aj['mult_tp1_bonus']:+.2f}) & filtre assoupli"
       )
+      enregistrer_resultat_figures(aj, tv.get("figures_actives", []), True)
       ajouter_entree_journal({
+          "Date": maintenant_paris().strftime("%d/%m/%Y"),
           "Heure": heure_paris_maintenant(),
           "Actif": symbole,
           "Flux": tv["source_flux"],
@@ -2458,7 +3083,9 @@ def mettre_a_jour_trade_virtuel(
           f" rapproché ({aj['mult_tp1_bonus']:+.2f}) & filtre durci"
           f" (+{aj['seuil_confirmation_bonus']})"
       )
+      enregistrer_resultat_figures(aj, tv.get("figures_actives", []), False)
       ajouter_entree_journal({
+          "Date": maintenant_paris().strftime("%d/%m/%Y"),
           "Heure": heure_paris_maintenant(),
           "Actif": symbole,
           "Flux": tv["source_flux"],
@@ -2742,7 +3369,11 @@ reservoir = st.sidebar.number_input(
     "Fonds disponibles (€)", min_value=1.0, value=48.36, step=1.0
 )
 risque_pct = st.sidebar.slider(
-    "Risque / trade (%)", min_value=0.5, max_value=10.0, value=1.5, step=0.5
+    "Risque / trade (%)", min_value=0.5, max_value=10.0, value=1.0, step=0.5
+)
+st.sidebar.caption(
+    "Règle : ne jamais risquer plus que la perte prévue (1 % du capital ="
+    " 20 € sur 2 000 €). Au-delà, la taille est plafonnée automatiquement."
 )
 
 st.sidebar.header("3. Flux direct & Zoom")
@@ -3201,6 +3832,15 @@ def calculer_actif_auto(
       stop_v = entree_v + dist_s
       direction_txt = "SCÉNARIO SELL (BAISSE) → VENDRE"
 
+  figures_info = detecter_figures_reversement(
+      df_graph_out, atr_g, prix_g, aj_auto.get("figures_stats")
+  )
+  stop_v, note_figure_stop = ajuster_stop_selon_figures(
+      hausse_b, entree_v, stop_v, dist_s, atr_g, prix_v, figures_info
+  )
+  if note_figure_stop:
+    note_paliers = f"{note_paliers} | {note_figure_stop}"
+
   etat_niveaux_txt = (
       f"TP1: {'✓' if tp1_atteint_plan else '⏳'} | "
       f"TP2: {'✓' if tp2_atteint_plan else '⏳'} | "
@@ -3234,6 +3874,11 @@ def calculer_actif_auto(
       haut_rapide=haut_rapide,
       bas_rapide=bas_rapide,
       offset_repere=offset_repere,
+      figures_actives=(
+          figures_info["noms_haussiers"]
+          if hausse_b
+          else figures_info["noms_baissiers"]
+      ),
       df_calc=df_calc_out,
   )
 
@@ -3382,6 +4027,29 @@ def calculer_actif_auto(
         f" (fréquence historique Stop {freq_stop}) pas encore touché(e)."
     )
 
+  date_jour_txt = maintenant_paris().strftime("%d/%m/%Y")
+  risque_v = reservoir * (risque_pct / 100.0)
+  stops_du_jour = compter_stops_du_jour(
+      st.session_state.journal_virtuel, date_jour_txt
+  )
+  regles_info = evaluer_regles_avant_trade(
+      est_hausse=hausse_b,
+      prix_v=prix_v,
+      entree_v=entree_v,
+      stop_v=stop_v,
+      atr_g=atr_g,
+      df_graph=df_graph_out,
+      figures_info=figures_info,
+      signal_confirme=signal_confirme,
+      invalidation_touchee=invalidation_touchee,
+      invalidation_proche=invalidation_proche,
+      tp1_atteint=tp1_atteint_plan,
+      risque_eur=risque_v,
+      reservoir=reservoir,
+      risque_pct=risque_pct,
+      stops_du_jour=stops_du_jour,
+  )
+
   timing_info = evaluer_mouvement_et_timing(
       df_calc=df_calc_out,
       prix_v=prix_v,
@@ -3396,6 +4064,11 @@ def calculer_actif_auto(
       invalidation_proche=invalidation_proche,
       tp1_atteint=tp1_atteint_plan,
   )
+  if not regles_info["trade_autorise"]:
+    timing_info["bon_moment"] = False
+    timing_info["verdict_timing"] = (
+        "PAS DE TRADE — " + regles_info["raison_blocage"]
+    )
 
   autres_opp = construire_autres_opportunites(
       prix_v=prix_v,
@@ -3406,11 +4079,17 @@ def calculer_actif_auto(
       repli_info=repli_info,
   )
 
-  risque_v = reservoir * (risque_pct / 100.0)
   risque_u = max(abs(entree_v - stop_v), 1e-9)
-  qte_v = risque_v / risque_u
+  risque_effectif = risque_v * float(regles_info["facteur_taille"])
+  qte_v = (
+      (risque_effectif / risque_u) if regles_info["trade_autorise"] else 0.0
+  )
   gain_net_u = max(0.0, abs(lim_v - entree_v) - spread_val)
-  gain_v = risque_v * (gain_net_u / risque_u)
+  gain_v = (
+      risque_effectif * (gain_net_u / risque_u)
+      if regles_info["trade_autorise"]
+      else 0.0
+  )
 
   return {
       "df": df_graph_out,
@@ -3433,6 +4112,13 @@ def calculer_actif_auto(
       "stop": stop_v,
       "qte": qte_v,
       "risque_eur": risque_v,
+      "risque_effectif_eur": risque_effectif,
+      "perte_prevue_eur": regles_info["perte_prevue_eur"],
+      "trade_autorise": regles_info["trade_autorise"],
+      "raison_blocage": regles_info["raison_blocage"],
+      "figures_info": figures_info,
+      "regles_info": regles_info,
+      "stops_du_jour": stops_du_jour,
       "gain_eur": gain_v,
       "est_hausse": hausse_b,
       "direction": direction_txt,
@@ -3498,7 +4184,6 @@ def afficher_chiffres_live() -> dict:
   marche_info = statut_marche_actif(actif_cible, dt_actuel)
   est_ouvert = bool(marche_info["ouvert"])
   p_actif = profil_actif(actif_cible)
-
   j_info = cible_courante["journee_info"]
 
   liq_info = cible_courante["liq"]
@@ -3597,6 +4282,58 @@ def afficher_chiffres_live() -> dict:
       """,
       unsafe_allow_html=True,
   )
+
+  figs = cible_courante.get("figures_info", {})
+  reg = cible_courante.get("regles_info", {})
+  if figs and reg:
+    lignes_fig = []
+    for f in figs.get("figures", []):
+      sens_fig = "haussier ▲" if int(f.get("biais", 0)) > 0 else "baissier ▼"
+      if float(f.get("poids", 1.0)) <= 0:
+        statut_fig = f"{f['statut']} — écartée (historique défavorable)"
+      else:
+        statut_fig = str(f["statut"])
+      lignes_fig.append(
+          f"• <b>{f['nom']}</b> ({sens_fig}, {statut_fig}) — neckline"
+          f" {formater_prix(f['niveau'])} | {f['fiabilite_txt']}"
+      )
+    figures_html = (
+        "<br/>".join(lignes_fig)
+        if lignes_fig
+        else "• Aucune figure de retournement nette sur les dernières bougies."
+    )
+    lignes_regles = []
+    for r in reg.get("regles", []):
+      icone = "✅" if r.get("ok") else "❌"
+      lignes_regles.append(
+          f"{icone} <b>{r['n']}. {r['titre']} :</b> {r['texte']}"
+          f" <span style='color:#94a3b8;font-size:0.82rem;'>({r['phrase']})</span>"
+      )
+    regles_html = "<br/>".join(lignes_regles)
+    st.markdown(
+        f"""
+        <div class="box-dual">
+          📐 <b>Figures de retournement (Top 10) & Stop placé sur la figure :</b><br/>
+          {figures_html}<br/><br/>
+          🧭 <b>Avant le trade suivant (règles Hyvirtus) :</b><br/>
+          {regles_html}<br/>
+          <span style="font-size:0.84rem;color:#93c5fd;">Risque effectif :
+          <b>{cible_courante.get('risque_effectif_eur', 0.0):.2f} €</b> (perte
+          prévue max {reg.get('perte_prevue_eur', 0.0):.2f} €) | Taille
+          conseillée : <b>{cible_courante['qte']:.4f}</b></span>
+        </div>
+        """,
+        unsafe_allow_html=True,
+    )
+    if not reg.get("trade_autorise", True):
+      st.markdown(
+          f"""
+          <div class="box-inv-hit">
+            🚫 <b>PAS DE TRADE MAINTENANT</b> — {reg.get('raison_blocage', '')}
+          </div>
+          """,
+          unsafe_allow_html=True,
+      )
 
   resume_double = []
   for sym_double, lib_double in [
@@ -3869,7 +4606,10 @@ def afficher_chiffres_live() -> dict:
   m3.metric(
       f"Stop (fréq. histo. {formater_frequence(probas, 'p_stop')})",
       formater_prix(stop_auto),
-      delta=f"-{cible_courante['risque_eur']:.2f} € max",
+      delta=(
+          f"-{cible_courante.get('risque_effectif_eur', cible_courante['risque_eur']):.2f} € max"
+          f" (perte prévue {cible_courante.get('perte_prevue_eur', 0.0):.2f} €)"
+      ),
       delta_color="inverse",
   )
   m4.metric(
@@ -4336,6 +5076,8 @@ def afficher_lexique_sigles() -> None:
             <tr><td><b>BSL / SSL</b></td><td>Buy / Sell-Side Liquidity</td><td>Zones de liquidité au-dessus (BSL) et en dessous (SSL).</td></tr>
             <tr><td><b>OB / FVG</b></td><td>Orderblock / Fair Value Gap</td><td>Zones institutionnelles de réaction ou déséquilibre de prix.</td></tr>
             <tr><td><b>VWAP / RSI</b></td><td>Moyenne pondérée / Force</td><td>Repère de pivot et de zone de surachat/survente.</td></tr>
+            <tr><td><b>Figures (Top 10)</b></td><td>Double sommet / creux, Épaule-tête-épaule, Coins, Triple, Arrondi, Élargi</td><td>Figures de retournement : le Stop se place derrière la figure (sous son bas ou au-dessus de son haut) et le neckline sert d'invalidation.</td></tr>
+            <tr><td><b>FOMO / Perte prévue</b></td><td>Peur de rater le mouvement / risque planifié</td><td>Ne pas courir après une grosse bougie déjà partie. Ne jamais risquer plus que la perte prévue (1 % du capital).</td></tr>
           </tbody>
         </table>
         """,
