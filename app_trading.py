@@ -124,24 +124,6 @@ st.markdown(
         color: #fef3c7;
         font-size: 0.92rem;
       }
-      .box-favori {
-        background: rgba(59, 130, 246, 0.14);
-        border: 1px solid #3b82f6;
-        border-radius: 12px;
-        padding: 10px 14px;
-        margin: 8px 0 12px 0;
-        color: #dbeafe;
-        font-size: 0.92rem;
-      }
-      .box-opp {
-        background: #11192c;
-        border: 1px solid #2b3b5a;
-        border-radius: 12px;
-        padding: 10px 14px;
-        margin: 8px 0 12px 0;
-        color: #e2e8f0;
-        font-size: 0.9rem;
-      }
       .box-dual {
         background: #10192b;
         border: 1px solid #2a3d5e;
@@ -176,45 +158,6 @@ st.markdown(
         color: #6ee7b7;
         font-size: 0.9rem;
       }
-      .box-inv-ok {
-        background: rgba(16, 185, 129, 0.14);
-        border: 1px solid #10b981;
-        border-radius: 12px;
-        padding: 11px 15px;
-        margin: 8px 0 12px 0;
-        color: #a7f3d0;
-        font-size: 0.94rem;
-      }
-      .box-inv-warn {
-        background: rgba(245, 158, 11, 0.20);
-        border: 2px solid #f59e0b;
-        border-radius: 12px;
-        padding: 12px 15px;
-        margin: 8px 0 12px 0;
-        color: #fef08a;
-        font-weight: 800;
-        font-size: 0.98rem;
-      }
-      .box-inv-hit {
-        background: rgba(239, 68, 68, 0.25);
-        border: 2px solid #ef4444;
-        border-radius: 12px;
-        padding: 12px 15px;
-        margin: 8px 0 12px 0;
-        color: #fecaca;
-        font-weight: 800;
-        font-size: 0.98rem;
-      }
-      .box-tp3-done {
-        background: rgba(59, 130, 246, 0.16);
-        border: 1px solid #60a5fa;
-        border-radius: 12px;
-        padding: 10px 14px;
-        margin: 8px 0 12px 0;
-        color: #93c5fd;
-        font-weight: 700;
-        font-size: 0.92rem;
-      }
       .tag-up {
         display: inline-block;
         background: rgba(16, 185, 129, 0.2);
@@ -234,28 +177,6 @@ st.markdown(
         border-radius: 999px;
         font-weight: 700;
         font-size: 0.85rem;
-      }
-      .tag-wait {
-        display: inline-block;
-        background: rgba(245, 158, 11, 0.18);
-        color: #fbbf24;
-        border: 1px solid #f59e0b;
-        padding: 3px 10px;
-        border-radius: 999px;
-        font-weight: 700;
-        font-size: 0.82rem;
-        margin-left: 6px;
-      }
-      .tag-ok {
-        display: inline-block;
-        background: rgba(16, 185, 129, 0.18);
-        color: #34d399;
-        border: 1px solid #10b981;
-        padding: 3px 10px;
-        border-radius: 999px;
-        font-weight: 700;
-        font-size: 0.82rem;
-        margin-left: 6px;
       }
       .chips {
         display: flex;
@@ -1912,15 +1833,11 @@ spread_points = st.sidebar.number_input(
     value=141.5 if categorie_actif(actif_cible) == "crypto" else 0.5,
     key=f"spread_{actif_cible}",
 )
-afficher_zones_smc = st.sidebar.checkbox(
-    "Afficher zones SMC / Fib", value=True
-)
+afficher_zones_smc = st.sidebar.checkbox("Afficher zones SMC / Fib", value=True)
 afficher_essais_graph = st.sidebar.checkbox(
     "Afficher entrées / sorties backtest", value=True
 )
-bloquer_si_ferme = st.sidebar.checkbox(
-    "Alerter si marché fermé", value=True
-)
+bloquer_si_ferme = st.sidebar.checkbox("Alerter si marché fermé", value=True)
 filtre_rsi_tendance = st.sidebar.checkbox("Exiger RSI + Tendance", value=False)
 verrou_3_bougies = st.sidebar.checkbox("Suivi réactif", value=True)
 simuler_3_3 = st.sidebar.checkbox("Test 3/3 bougies", value=False)
@@ -2054,11 +1971,16 @@ def calculer_actif_auto(
       verrou_3_bougies,
       simuler_3_3,
   )
+  trois_validees = bool(trois_val)
 
   biais_j = journee_info["biais_jour"]
   aligne_journee = True if biais_j is None else (bool(biais_j) == bool(hausse_b))
   if mode_journee.startswith("Option A") and biais_j is not None:
-    if not aligne_journee and not liq["retournement_rapide"] and not trois_val:
+    if (
+        not aligne_journee
+        and not liq["retournement_rapide"]
+        and not trois_validees
+    ):
       hausse_b = bool(biais_j)
       aligne_journee = True
 
@@ -2140,7 +2062,7 @@ def calculer_actif_auto(
       df_c,
       aj,
   )
-  signal_confirme = bool(trois_val or liq["retournement_rapide"])
+  signal_confirme = bool(trois_validees or liq["retournement_rapide"])
   timing_info = evaluer_mouvement_et_timing(
       df_c,
       prix_v,
@@ -2228,7 +2150,7 @@ def calculer_actif_auto(
           tp3_v,
           atr_g,
           liq["score_hausse"] if hausse_b else liq["score_baisse"],
-          trois_val,
+          trois_validees,
           aligne_journee,
           suivi_virtuel,
       ),
@@ -2321,7 +2243,6 @@ def afficher_chiffres_live() -> dict:
   tp3_auto = cible_courante["tp3"]
   stop_auto = cible_courante["stop"]
   sv = cible_courante["suivi_virtuel"]
-  ri = cible_courante["repli_info"]
   probas = cible_courante["probas"]
   t_info = cible_courante["timing_info"]
   bt_info = cible_courante["bt_info"]
