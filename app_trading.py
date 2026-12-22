@@ -161,11 +161,13 @@ for cle_init, val_init in [
     ("zoom_reset_seq", 0),
     ("nb_bougies_visibles", 120),
     ("ecarts_reperes", {}),
+    ("captures_alignees_sig", {}),
     ("dernier_calcul_actif", {}),
     ("trades_virtuels", {}),
     ("journal_virtuel", memoire_init.get("journal_virtuel", [])),
     ("ajustements_auto", memoire_init.get("ajustements_auto", {})),
     ("backtest_cache", {}),
+    ("nonce_fetch", 0),
 ]:
   if cle_init not in st.session_state:
     st.session_state[cle_init] = val_init
@@ -204,16 +206,16 @@ def profil_actif(symbole: str) -> dict:
   if cat == "crypto":
     return {
         "nom": "Bitcoin (BTC)",
-        "focus": "BTC : sens aligné sur la structure, l'UT de la capture et le mouvement récent.",
+        "focus": "BTC : aligné sur la capture puis suivi Yahoo Finance en direct.",
     }
   if cat == "or":
     return {
         "nom": "Or (GC=F)",
-        "focus": "Or : sens aligné sur l'UT active + ancrage, liquidité BSL/SSL et Fib.",
+        "focus": "Or : aligné sur la capture puis suivi Yahoo Finance en direct.",
     }
   return {
       "nom": "Pétrole Brent (BZ=F)",
-      "focus": "Pétrole : sens aligné sur l'UT active + suivi des paliers TP1→TP3.",
+      "focus": "Pétrole : aligné sur la capture puis suivi Yahoo Finance en direct.",
   }
 
 
@@ -268,10 +270,11 @@ def recuperer_dernier_tick_rapide(symbole: str) -> float | None:
   return None
 
 
-@st.cache_data(ttl=15)
+@st.cache_data(ttl=5)
 def charger_donnees_brutes(
-    symbole: str, periode: str, intervalle: str
+    symbole: str, periode: str, intervalle: str, nonce: int = 0
 ) -> pd.DataFrame:
+  _ = nonce
   try:
     df_tmp = yf.download(
         symbole,
@@ -307,24 +310,25 @@ def charger_donnees(
     utiliser_tick_yf: bool = True,
 ) -> pd.DataFrame:
   cle_cache = f"{symbole}|{periode}|{intervalle}"
-  df_fresh = charger_donnees_brutes(symbole, periode, intervalle)
+  nonce = int(st.session_state.get("nonce_fetch", 0))
+  df_fresh = charger_donnees_brutes(symbole, periode, intervalle, nonce=nonce)
   if verifier_df_valide(df_fresh, min_lignes=min_lignes):
+    df_out = df_fresh.copy()
     if utiliser_tick_yf:
       tick_rapide = recuperer_dernier_tick_rapide(symbole)
       if tick_rapide is not None and tick_rapide > 0:
-        dernier_close = float(df_fresh["Close"].iloc[-1])
+        dernier_close = float(df_out["Close"].iloc[-1])
         if abs(tick_rapide - dernier_close) / max(dernier_close, 1e-9) < 0.05:
-          df_fresh = df_fresh.copy()
-          idx_last = df_fresh.index[-1]
-          df_fresh.loc[idx_last, "Close"] = tick_rapide
-          df_fresh.loc[idx_last, "High"] = max(
-              float(df_fresh.loc[idx_last, "High"]), tick_rapide
+          idx_last = df_out.index[-1]
+          df_out.loc[idx_last, "Close"] = tick_rapide
+          df_out.loc[idx_last, "High"] = max(
+              float(df_out.loc[idx_last, "High"]), tick_rapide
           )
-          df_fresh.loc[idx_last, "Low"] = min(
-              float(df_fresh.loc[idx_last, "Low"]), tick_rapide
+          df_out.loc[idx_last, "Low"] = min(
+              float(df_out.loc[idx_last, "Low"]), tick_rapide
           )
-    st.session_state.dernier_df_valide[cle_cache] = df_fresh
-    return df_fresh
+    st.session_state.dernier_df_valide[cle_cache] = df_out
+    return df_out
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
 
 
@@ -356,17 +360,6 @@ def detecter_ut_depuis_texte(texte: str, nom_fichier: str = "") -> str | None:
     return "5m"
   if re.search(r"\b(M1|1M)\b", blob):
     return "1m"
-  return None
-
-
-def detecter_actif_depuis_texte(texte: str, nom_fichier: str = "") -> str | None:
-  blob = f"{texte} {nom_fichier}".upper()
-  if any(k in blob for k in ("BTC", "BITCOIN", "XBT")):
-    return "BTC-USD"
-  if any(k in blob for k in ("XAU", "GOLD", "GC=F", "OR")):
-    return "GC=F"
-  if any(k in blob for k in ("BRENT", "OIL", "BZ=F", "PETROLE", "PÉTROLE")):
-    return "BZ=F"
   return None
 
 
@@ -580,7 +573,6 @@ def analyser_capture_locale(
 
     texte_ocr = extraire_texte_ocr(img)
     ut_detectee = detecter_ut_depuis_texte(texte_ocr, nom_fich)
-    actif_detecte = detecter_actif_depuis_texte(texte_ocr, nom_fich)
     prix_ocr_list = extraire_prix_candidats_ocr(texte_ocr, prix_ref)
     prix_ocr = prix_ocr_list[0] if prix_ocr_list else None
 
@@ -591,7 +583,6 @@ def analyser_capture_locale(
         "pct_vert": pct_vert,
         "resume": resume,
         "ut_detectee": ut_detectee,
-        "actif_detecte": actif_detecte,
         "prix_ocr": prix_ocr,
         "image_annotee": img_annotee,
     }
@@ -602,7 +593,6 @@ def analyser_capture_locale(
         "pct_vert": 50.0,
         "resume": "Capture neutre",
         "ut_detectee": None,
-        "actif_detecte": None,
         "prix_ocr": None,
         "image_annotee": None,
     }
@@ -1079,21 +1069,20 @@ aligner_photo = st.sidebar.checkbox(
 auto_ut_photo = st.sidebar.checkbox(
     "Détecter l'UT de la capture (M5/H1/1D)", value=True
 )
-verrouiller_capture_xtb = st.sidebar.checkbox(
-    "Couper le flux direct Yahoo après capture",
+alignement_ponctuel_auto = st.sidebar.checkbox(
+    "S'aligner sur capture puis suivre Yahoo",
     value=True,
 )
 
-utiliser_tick_yf = not (bool(captures_xtb) and verrouiller_capture_xtb)
-
+# Toujours garder Yahoo Finance en direct (pas de coupure permanente)
 df_rapide_apercu = charger_donnees(
     actif_cible,
     cfg_rapide["periode"],
     cfg_rapide["intervalle"],
     min_lignes=20,
-    utiliser_tick_yf=utiliser_tick_yf,
+    utiliser_tick_yf=True,
 )
-prix_brut_repere = (
+prix_brut_yahoo = (
     float(df_rapide_apercu["Close"].iloc[-1])
     if df_rapide_apercu is not None and not df_rapide_apercu.empty
     else 0.0
@@ -1101,7 +1090,7 @@ prix_brut_repere = (
 
 analyses_captures = []
 for f_img in captures_xtb or []:
-  info_c = analyser_capture_locale(f_img, None, prix_ref=prix_brut_repere)
+  info_c = analyser_capture_locale(f_img, None, prix_ref=prix_brut_yahoo)
   if info_c:
     analyses_captures.append(info_c)
 
@@ -1116,51 +1105,66 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
+sig_captures = "|".join(
+    f"{c['nom']}:{c['prix_ocr']}" for c in analyses_captures
+)
 prix_ocr_trouve = (
     capture_active.get("prix_ocr") if capture_active is not None else None
 )
-prix_fige_defaut = float(
-    prix_ocr_trouve
-    or (
-        prix_brut_repere
-        + float(st.session_state.ecarts_reperes.get(actif_cible, 0.0))
-        if prix_brut_repere > 0
-        else 0.0
-    )
+
+# Alignement ponctuel une seule fois par nouvelle capture -> ensuite Yahoo continue en direct
+if (
+    alignement_ponctuel_auto
+    and sig_captures
+    and prix_ocr_trouve
+    and prix_brut_yahoo > 0
+    and st.session_state.captures_alignees_sig.get(actif_cible) != sig_captures
+):
+  st.session_state.ecarts_reperes[actif_cible] = float(
+      prix_ocr_trouve - prix_brut_yahoo
+  )
+  st.session_state.captures_alignees_sig[actif_cible] = sig_captures
+
+ecart_actuel = float(st.session_state.ecarts_reperes.get(actif_cible, 0.0))
+prix_aligne_init = float(
+    round(prix_brut_yahoo + ecart_actuel, 4) if prix_brut_yahoo > 0 else 0.0
 )
 
-cle_prix_fige = f"prix_xtb_fige_{actif_cible}"
+cle_prix_aligne = f"prix_xtb_aligne_{actif_cible}"
 if (
-    st.session_state.get("prix_fige_actif_courant") != actif_cible
-    or cle_prix_fige not in st.session_state
-    or (prix_ocr_trouve and not st.session_state.get(f"ocr_lock_{actif_cible}"))
+    st.session_state.get("align_actif_courant") != actif_cible
+    or cle_prix_aligne not in st.session_state
 ):
-  st.session_state["prix_fige_actif_courant"] = actif_cible
-  st.session_state[cle_prix_fige] = round(prix_fige_defaut, 4)
-  if prix_ocr_trouve:
-    st.session_state[f"ocr_lock_{actif_cible}"] = True
+  st.session_state["align_actif_courant"] = actif_cible
+  st.session_state[cle_prix_aligne] = prix_aligne_init
 
-prix_xtb_verrouille = st.sidebar.number_input(
-    "Prix figé de la capture XTB",
+prix_repere_saisi = st.sidebar.number_input(
+    "Prix d'alignement capture XTB",
     min_value=0.0,
     step=0.1,
     format="%.4f",
-    key=cle_prix_fige,
+    key=cle_prix_aligne,
 )
 
 col_r1, col_r2 = st.sidebar.columns(2)
 if (
-    col_r1.button("Verrouiller XTB")
-    and prix_xtb_verrouille > 0
-    and prix_brut_repere > 0
+    col_r1.button("S'aligner")
+    and prix_repere_saisi > 0
+    and prix_brut_yahoo > 0
 ):
   st.session_state.ecarts_reperes[actif_cible] = float(
-      prix_xtb_verrouille - prix_brut_repere
+      prix_repere_saisi - prix_brut_yahoo
   )
+  st.session_state.captures_alignees_sig[actif_cible] = sig_captures
   st.rerun()
 if col_r2.button("Déverrouiller"):
   st.session_state.ecarts_reperes.pop(actif_cible, None)
-  st.session_state.pop(f"ocr_lock_{actif_cible}", None)
+  st.session_state.captures_alignees_sig.pop(actif_cible, None)
+  st.session_state.pop(cle_prix_aligne, None)
+  st.session_state.nonce_fetch += 1
+  for k in list(st.session_state.dernier_df_valide.keys()):
+    if k.startswith(f"{actif_cible}|"):
+      st.session_state.dernier_df_valide.pop(k, None)
   st.rerun()
 
 spread_points = st.sidebar.number_input(
@@ -1193,7 +1197,7 @@ if st.sidebar.button("🔍 Figer graphique"):
 
 def analyser_journee_1d(symbole: str, offset_repere: float) -> dict:
   df_1d = charger_donnees(
-      symbole, "1y", "1d", min_lignes=25, utiliser_tick_yf=utiliser_tick_yf
+      symbole, "1y", "1d", min_lignes=25, utiliser_tick_yf=True
   )
   if df_1d is None or df_1d.empty:
     return {"biais_jour": None, "sens_txt": "N/A"}
@@ -1213,13 +1217,15 @@ def analyser_journee_1d(symbole: str, offset_repere: float) -> dict:
   }
 
 
-def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> dict | None:
+def calculer_actif_auto(
+    symbole: str, spread_val: float, mode_journee: str
+) -> dict | None:
   df_graph = charger_donnees(
       symbole,
       cfg["periode"],
       cfg["intervalle"],
       min_lignes=20,
-      utiliser_tick_yf=utiliser_tick_yf,
+      utiliser_tick_yf=True,
   )
   if df_graph is None or df_graph.empty:
     return None
@@ -1228,24 +1234,15 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       cfg_rapide["periode"],
       cfg_rapide["intervalle"],
       min_lignes=20,
-      utiliser_tick_yf=utiliser_tick_yf,
+      utiliser_tick_yf=True,
   )
   if df_calc is None or df_calc.empty:
     df_calc = df_graph
 
-  capture_verrouillee = bool(
-      symbole == actif_cible
-      and captures_xtb
-      and verrouiller_capture_xtb
-      and prix_xtb_verrouille > 0
+  offset = float(st.session_state.ecarts_reperes.get(symbole, 0.0))
+  source_prix = (
+      "Yahoo + aligné capture" if offset != 0.0 else "Yahoo Finance direct"
   )
-
-  if capture_verrouillee:
-    offset = float(prix_xtb_verrouille - float(df_calc["Close"].iloc[-1]))
-    source_prix = "Capture XTB (figée)"
-  else:
-    offset = float(st.session_state.ecarts_reperes.get(symbole, 0.0))
-    source_prix = "OCR XTB" if prix_ocr_trouve else "Yahoo + Repère"
 
   journee_info = analyser_journee_1d(symbole, offset)
 
@@ -1274,17 +1271,10 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       .average_true_range()
       .iloc[-1]
   )
-  prix_v = (
-      float(prix_xtb_verrouille)
-      if capture_verrouillee
-      else float(df_c["Close"].iloc[-1])
-  )
+  prix_v = float(df_c["Close"].iloc[-1])
   prix_g = float(df_g["Close"].iloc[-1])
   cle_mem = f"{symbole}|{cfg['intervalle']}"
-  cle_plan = (
-      f"{symbole}|{cfg['intervalle']}"
-      f"|xtb:{round(prix_v if capture_verrouillee else offset, 2)}"
-  )
+  cle_plan = f"{symbole}|{cfg['intervalle']}|offset:{round(offset, 2)}"
   aj = obtenir_ajustement_auto(cle_mem)
   bt_info = executer_essais_historiques(cle_mem, df_g, cfg["mult_stop"])
   liq = calculer_liquidite_et_structure(df_g, prix_g, atr_g)
@@ -1374,7 +1364,6 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1d)" if aligne_journee else "CONTRE-SENS (1d)",
       "photo_appliquee": photo_appliquee,
-      "capture_verrouillee": capture_verrouillee,
       "ut_photo": ut_photo or "auto",
       "source_prix": source_prix,
       "prix": prix_v,
@@ -1484,11 +1473,6 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
       "tp3": cible_courante["tp3"],
   }
   st.markdown("### 🖼️ Captures XTB annotées (ENTRÉE, SL, TP1, TP2, TP3)")
-  if not _HAS_OCR:
-    st.caption(
-        "OCR auto indisponible (`pytesseract` non installé) : le prix figé XTB"
-        " reste verrouillé dans la barre latérale."
-    )
   for f_img in captures_xtb:
     info_photo = analyser_capture_locale(
         f_img, plan_vis, prix_ref=cible_courante["prix"]
@@ -1589,7 +1573,7 @@ def afficher_chiffres_live() -> dict:
   )
 
   m1, m2, m3, m4 = st.columns(4)
-  m1.metric("Prix actif", formater_prix(prix_act))
+  m1.metric("Prix direct", formater_prix(prix_act))
   m2.metric(
       "TP1",
       formater_prix(cible_courante["tp1"]),
@@ -1892,7 +1876,6 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
 
   sig_niveaux = (
       f"{round(entree_auto, 2)}_{round(stop_auto, 2)}_{round(tp1_auto, 2)}"
-      f"_{'lock' if cible_courante.get('capture_verrouillee') else 'live'}"
   )
   uirev = (
       f"lock_{actif_cible}_{horizon_choix}"
