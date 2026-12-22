@@ -454,8 +454,7 @@ def detecter_choch_6_types(
   corps_b = c_last < o_last and abs(c_last - o_last) >= atr * 0.25
 
   if len(creux_s) >= 2 and len(pics_m) >= 1:
-    l_ref = float(lows[creux_s[-1]])
-    lh_ref = float(highs[pics_m[-1]])
+    l_ref, lh_ref = float(lows[creux_s[-1]]), float(highs[pics_m[-1]])
     if (
         float(np.min(lows[-4:])) < l_ref - atr * 0.08
         and c_last > l_ref
@@ -470,8 +469,7 @@ def detecter_choch_6_types(
           "detail": "Sweep SSL + CHoCH haussier",
       }
   if len(pics_s) >= 2 and len(creux_m) >= 1:
-    h_ref = float(highs[pics_s[-1]])
-    hl_ref = float(lows[creux_m[-1]])
+    h_ref, hl_ref = float(highs[pics_s[-1]]), float(lows[creux_m[-1]])
     if (
         float(np.max(highs[-4:])) > h_ref + atr * 0.08
         and c_last < h_ref
@@ -486,8 +484,7 @@ def detecter_choch_6_types(
           "detail": "Sweep BSL + CHoCH baissier",
       }
   if len(closes) >= 8:
-    bas_z = float(np.min(lows[-8:-3]))
-    haut_z = float(np.max(highs[-8:-3]))
+    bas_z, haut_z = float(np.min(lows[-8:-3])), float(np.max(highs[-8:-3]))
     if (
         float(np.min(lows[-5:-2])) <= bas_z + atr * 0.35
         and float(np.max(highs[-3:-1])) > haut_z
@@ -885,19 +882,48 @@ def calculer_et_afficher() -> None:
       df_c, atr_v, prix_act, choch, dist_cup
   )
 
+  # Règles validées : 1-B contre-signal, 2-Option 1 (1h+5m), 3-CHoCH majeur/sweep/flip, 4-Cup & Handle filtré
   if contre.get("faux_signal") and contre.get("contre_sens") is not None:
     est_hausse = bool(contre["contre_sens"])
+  elif choch.get("majeur") and int(choch.get("biais", 0)) != 0:
+    est_hausse = int(choch["biais"]) > 0
   elif hier.get("aligne_1h_5m") and (hier.get("1h") or {}).get("biais") is not None:
     est_hausse = bool((hier["1h"] or {})["biais"])
+  elif (
+      dist_cup.get("cup_handle_actif")
+      and dist_cup.get("cup_handle_casse")
+      and not dist_cup.get("distribution_active")
+  ):
+    est_hausse = True
   else:
-    est_hausse = bool(smc["biais_structure"]) if smc["biais_structure"] is not None else True
+    est_hausse = (
+        bool(smc["biais_structure"])
+        if smc["biais_structure"] is not None
+        else True
+    )
 
   dist_s = max(atr_v * mult_stop, prix_act * 0.0025)
-  entree = prix_act - spread_points * 0.2 if est_hausse else prix_act + spread_points * 0.2
+  entree = (
+      prix_act - spread_points * 0.2
+      if est_hausse
+      else prix_act + spread_points * 0.2
+  )
   stop = max(0.0001, entree - dist_s) if est_hausse else entree + dist_s
-  tp1 = entree + atr_v * 0.9 if est_hausse else max(0.0001, entree - atr_v * 0.9)
-  tp2 = entree + atr_v * 1.6 if est_hausse else max(0.0001, entree - atr_v * 1.6)
-  tp3 = entree + atr_v * 2.4 if est_hausse else max(0.0001, entree - atr_v * 2.4)
+  tp1 = (
+      entree + atr_v * 0.9
+      if est_hausse
+      else max(0.0001, entree - atr_v * 0.9)
+  )
+  tp2 = (
+      entree + atr_v * 1.6
+      if est_hausse
+      else max(0.0001, entree - atr_v * 1.6)
+  )
+  tp3 = (
+      entree + atr_v * 2.4
+      if est_hausse
+      else max(0.0001, entree - atr_v * 2.4)
+  )
 
   risque_eur = reservoir * (min(risque_pct, 1.0) / 100.0)
   qte = risque_eur / max(abs(entree - stop), 1e-9)
@@ -941,7 +967,9 @@ def calculer_et_afficher() -> None:
       unsafe_allow_html=True,
   )
 
-  fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.75, 0.25])
+  fig = make_subplots(
+      rows=2, cols=1, shared_xaxes=True, row_heights=[0.75, 0.25]
+  )
   fig.add_trace(
       go.Candlestick(
           x=df_c.index,
@@ -975,7 +1003,11 @@ def calculer_et_afficher() -> None:
   st.plotly_chart(fig, use_container_width=True)
 
 
-if hasattr(st, "fragment") and vitesse_sec > 0 and not st.session_state.zoom_pause_active:
+if (
+    hasattr(st, "fragment")
+    and vitesse_sec > 0
+    and not st.session_state.zoom_pause_active
+):
   @st.fragment(run_every=float(vitesse_sec))
   def _frag():
     calculer_et_afficher()
