@@ -761,20 +761,20 @@ def executer_essais_historiques(
       if hausse_i:
         if highs[j] >= tp1_i:
           tp1_ok_cnt += 1
-          issue = "TP1 ✓"
+          issue = "GAGNÉ (TP1 ✓)"
           break
         if lows[j] <= stop_i:
           stop_ok_cnt += 1
-          issue = "STOP 🛑"
+          issue = "PERDU (STOP 🛑)"
           break
       else:
         if lows[j] <= tp1_i:
           tp1_ok_cnt += 1
-          issue = "TP1 ✓"
+          issue = "GAGNÉ (TP1 ✓)"
           break
         if highs[j] >= stop_i:
           stop_ok_cnt += 1
-          issue = "STOP 🛑"
+          issue = "PERDU (STOP 🛑)"
           break
 
     if issue != "EN COURS":
@@ -3735,6 +3735,145 @@ def afficher_chiffres_live() -> dict:
   return cible_courante
 
 
+def evaluer_action_graphique(cible_courante: dict) -> dict:
+  est_hausse = bool(cible_courante["est_hausse"])
+  sens_txt = "ACHETER (BUY)" if est_hausse else "VENDRE (SELL)"
+  t_info = cible_courante.get("timing_info", {})
+  sv = cible_courante.get("suivi_virtuel", {})
+  statut_sv = str(sv.get("statut", ""))
+
+  if cible_courante.get("invalidation_touchee"):
+    action = "PERDU / NE PAS ENTRER (STOP)"
+    couleur = "#ef4444"
+    fond = "rgba(239, 68, 68, 0.16)"
+    resume = "Le scénario en cours est invalidé : attends une nouvelle structure."
+  elif cible_courante.get("tp3_franchi"):
+    action = "GAGNÉ (TP3 ATTEINT ✓)"
+    couleur = "#10b981"
+    fond = "rgba(16, 185, 129, 0.18)"
+    resume = "Objectif complet atteint : ne chase pas le mouvement."
+  elif "GAGNÉ" in statut_sv:
+    action = "GAGNÉ (TP3 VALIDÉ ✓)"
+    couleur = "#10b981"
+    fond = "rgba(16, 185, 129, 0.18)"
+    resume = "Le plan virtuel a validé TP3."
+  elif "PERDU" in statut_sv:
+    action = "PERDU (STOP TOUCHÉ 🛑)"
+    couleur = "#ef4444"
+    fond = "rgba(239, 68, 68, 0.18)"
+    resume = "Le plan virtuel a touché son Stop ; ajustement auto appliqué."
+  elif t_info.get("bon_moment") and cible_courante.get("signal_confirme"):
+    action = f"FAIRE : {sens_txt}"
+    couleur = "#10b981"
+    fond = "rgba(16, 185, 129, 0.16)"
+    resume = (
+        f"Entrée {formater_prix(cible_courante['entree'])} | "
+        f"TP1 {formater_prix(cible_courante['tp1'])} | "
+        f"Stop {formater_prix(cible_courante['stop'])}"
+    )
+  else:
+    action = f"ATTENDRE / SURVEILLER ({sens_txt})"
+    couleur = "#f59e0b"
+    fond = "rgba(245, 158, 11, 0.15)"
+    resume = t_info.get(
+        "verdict_timing",
+        "Attends un meilleur repli ou une confirmation plus nette.",
+    )
+
+  return {
+      "action": action,
+      "couleur": couleur,
+      "fond": fond,
+      "resume": resume,
+  }
+
+
+def ajouter_verdict_dans_graphique(
+    fig: go.Figure,
+    cible_courante: dict,
+    df_cible: pd.DataFrame,
+    symbole: str,
+    intervalle: str,
+) -> None:
+  act = evaluer_action_graphique(cible_courante)
+  liq_info = cible_courante["liq"]
+  offset_g = float(cible_courante.get("offset_repere", 0.0))
+  source_g = f"XTB {offset_g:+.2f}" if offset_g != 0.0 else "Yahoo auto"
+  sv = cible_courante.get("suivi_virtuel", {})
+  bilan_txt = f"{sv.get('wins', 0)}W/{sv.get('losses', 0)}L"
+
+  # Encadré directement dans le graphique (haut gauche de la zone bougies)
+  fig.add_annotation(
+      x=0.01,
+      y=0.98,
+      xref="x domain",
+      yref="y domain",
+      xanchor="left",
+      yanchor="top",
+      align="left",
+      showarrow=False,
+      text=(
+          f"<b>{symbole} ({intervalle})</b> • {source_g} •"
+          f" {cible_courante['heure_bougie']} • Bilan {bilan_txt}<br>"
+          f"<b>{act['action']}</b> — {liq_info['structure_label']}<br>"
+          f"<span style='font-size:10px;color:#cbd5e1;'>"
+          f"E:{formater_prix(cible_courante['entree'])} | "
+          f"TP1:{formater_prix(cible_courante['tp1'])} | "
+          f"SL:{formater_prix(cible_courante['stop'])}</span>"
+      ),
+      bgcolor="rgba(11, 15, 23, 0.88)",
+      bordercolor=act["couleur"],
+      borderwidth=1.6,
+      borderpad=6,
+      font=dict(size=11, color="#f1f5f9"),
+      row=1,
+      col=1,
+  )
+
+  # Marqueur directement sur la dernière bougie
+  dernier_x = df_cible.index[-1]
+  dernier_y = float(cible_courante["prix"])
+  est_hausse = bool(cible_courante["est_hausse"])
+  if "GAGNÉ" in act["action"]:
+    symbole_pt = "star"
+    label_pt = "GAGNÉ"
+  elif "PERDU" in act["action"]:
+    symbole_pt = "x"
+    label_pt = "PERDU"
+  elif "FAIRE : ACHETER" in act["action"]:
+    symbole_pt = "triangle-up"
+    label_pt = "BUY"
+  elif "FAIRE : VENDRE" in act["action"]:
+    symbole_pt = "triangle-down"
+    label_pt = "SELL"
+  else:
+    symbole_pt = "diamond"
+    label_pt = "ATTENDRE"
+
+  fig.add_trace(
+      go.Scatter(
+          x=[dernier_x],
+          y=[dernier_y],
+          mode="markers+text",
+          name="Verdict sur bougie",
+          text=[label_pt],
+          textposition="top center" if est_hausse else "bottom center",
+          textfont=dict(size=10, color=act["couleur"]),
+          marker=dict(
+              symbol=symbole_pt,
+              size=13,
+              color=act["couleur"],
+              line=dict(color="#0b0f17", width=1),
+          ),
+          hovertemplate=(
+              f"{act['action']}<br>{act['resume']}<extra></extra>"
+          ),
+      ),
+      row=1,
+      col=1,
+  )
+
+
 def afficher_graphique_seul(cible_courante: dict) -> None:
   df_cible = cible_courante["df"]
   liq_info = cible_courante["liq"]
@@ -3778,19 +3917,19 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   )
 
   if afficher_essais_graph and bt_info.get("marqueurs"):
-    mx_ok = [m["x"] for m in bt_info["marqueurs"] if "✓" in m["issue"]]
-    my_ok = [m["y"] for m in bt_info["marqueurs"] if "✓" in m["issue"]]
+    mx_ok = [m["x"] for m in bt_info["marqueurs"] if "GAGNÉ" in m["issue"]]
+    my_ok = [m["y"] for m in bt_info["marqueurs"] if "GAGNÉ" in m["issue"]]
     mt_ok = [
         f"{m['sens']} → {m['issue']}"
         for m in bt_info["marqueurs"]
-        if "✓" in m["issue"]
+        if "GAGNÉ" in m["issue"]
     ]
-    mx_ko = [m["x"] for m in bt_info["marqueurs"] if "✓" not in m["issue"]]
-    my_ko = [m["y"] for m in bt_info["marqueurs"] if "✓" not in m["issue"]]
+    mx_ko = [m["x"] for m in bt_info["marqueurs"] if "PERDU" in m["issue"]]
+    my_ko = [m["y"] for m in bt_info["marqueurs"] if "PERDU" in m["issue"]]
     mt_ko = [
         f"{m['sens']} → {m['issue']}"
         for m in bt_info["marqueurs"]
-        if "✓" not in m["issue"]
+        if "PERDU" in m["issue"]
     ]
 
     if mx_ok:
@@ -3798,10 +3937,13 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           go.Scatter(
               x=mx_ok,
               y=my_ok,
-              mode="markers",
-              name="Essais backtest TP1 ✓",
-              text=mt_ok,
-              hovertemplate="%{text}<br>Prix: %{y}<extra></extra>",
+              mode="markers+text",
+              name="Essais backtest GAGNÉ ✓",
+              text=["GAGNÉ"] * len(mx_ok),
+              textposition="top center",
+              textfont=dict(size=8, color="#10b981"),
+              customdata=mt_ok,
+              hovertemplate="%{customdata}<br>Prix: %{y}<extra></extra>",
               marker=dict(symbol="triangle-up", size=9, color="#10b981"),
           ),
           row=1,
@@ -3812,10 +3954,13 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           go.Scatter(
               x=mx_ko,
               y=my_ko,
-              mode="markers",
-              name="Essais backtest Stop 🛑",
-              text=mt_ko,
-              hovertemplate="%{text}<br>Prix: %{y}<extra></extra>",
+              mode="markers+text",
+              name="Essais backtest PERDU 🛑",
+              text=["PERDU"] * len(mx_ko),
+              textposition="bottom center",
+              textfont=dict(size=8, color="#ef4444"),
+              customdata=mt_ko,
+              hovertemplate="%{customdata}<br>Prix: %{y}<extra></extra>",
               marker=dict(symbol="x", size=8, color="#ef4444"),
           ),
           row=1,
@@ -4083,6 +4228,14 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   fig.add_hline(y=70, line_dash="dot", line_color="#f87171", row=2, col=1)
   fig.add_hline(y=50, line_dash="dash", line_color="#94a3b8", row=2, col=1)
   fig.add_hline(y=30, line_dash="dot", line_color="#34d399", row=2, col=1)
+
+  ajouter_verdict_dans_graphique(
+      fig,
+      cible_courante,
+      df_cible,
+      actif_cible,
+      cfg["intervalle"],
+  )
 
   cle_vue = f"{actif_cible}_{horizon_choix}"
 
