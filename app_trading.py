@@ -365,47 +365,74 @@ def annoter_capture_xtb(
     col_zone = (245, 158, 11, 40)
     sens_txt = "SUITE PROBABLE : RANGE / ATTENTE"
 
-  x_start = int(w * 0.56)
+  x_start = int(w * 0.50)
   x_end = int(w * 0.86)
-  y_anchor = int(h * 0.52)
+  x_right = int(w * 0.94)
 
   draw.rectangle(
-      [x_start, int(h * 0.14), int(w * 0.92), int(h * 0.84)],
+      [x_start, int(h * 0.14), x_right, int(h * 0.86)],
       fill=col_zone,
       outline=col_main,
       width=2,
   )
 
-  y_entry = y_anchor
-  if biais == 1:
-    y_tp1 = int(h * 0.28)
-    y_sl = int(h * 0.72)
-    y_target = int(h * 0.25)
-  elif biais == -1:
-    y_tp1 = int(h * 0.72)
-    y_sl = int(h * 0.28)
-    y_target = int(h * 0.75)
+  # Positions verticales relatives des 5 niveaux (ENTRÉE, SL, TP1, TP2, TP3)
+  if biais == -1:
+    y_tp3 = int(h * 0.82)
+    y_tp2 = int(h * 0.73)
+    y_tp1 = int(h * 0.64)
+    y_entry = int(h * 0.48)
+    y_sl = int(h * 0.24)
+    y_target = y_tp3
   else:
-    y_tp1 = int(h * 0.40)
-    y_sl = int(h * 0.64)
-    y_target = int(h * 0.42)
+    y_tp3 = int(h * 0.20)
+    y_tp2 = int(h * 0.31)
+    y_tp1 = int(h * 0.42)
+    y_entry = int(h * 0.58)
+    y_sl = int(h * 0.80)
+    y_target = y_tp3
 
-  draw.line(
-      [(x_start, y_entry), (int(w * 0.92), y_entry)],
-      fill=(96, 165, 250, 230),
-      width=2,
-  )
-  draw.line(
-      [(x_start, y_tp1), (int(w * 0.92), y_tp1)],
-      fill=(52, 211, 153, 230),
-      width=2,
-  )
-  draw.line(
-      [(x_start, y_sl), (int(w * 0.92), y_sl)],
-      fill=(248, 113, 113, 230),
-      width=2,
-  )
+  niveaux_dessin = [
+      ("TP3", y_tp3, (16, 185, 129, 240), "tp3"),
+      ("TP2", y_tp2, (52, 211, 153, 230), "tp2"),
+      ("TP1", y_tp1, (110, 231, 183, 230), "tp1"),
+      ("ENTRÉE", y_entry, (96, 165, 250, 245), "entree"),
+      ("SL", y_sl, (248, 113, 113, 245), "stop"),
+  ]
 
+  font = ImageFont.load_default()
+  for label, y_pos, col_lvl, cle_val in niveaux_dessin:
+    style_dash = label in ("TP2", "TP3")
+    if style_dash:
+      for x_seg in range(x_start, x_right, 16):
+        draw.line(
+            [(x_seg, y_pos), (min(x_right, x_seg + 9), y_pos)],
+            fill=col_lvl,
+            width=2,
+        )
+    else:
+      draw.line([(x_start, y_pos), (x_right, y_pos)], fill=col_lvl, width=2)
+
+    val_txt = (
+        f" {formater_prix(plan_visuel[cle_val])}"
+        if plan_visuel and cle_val in plan_visuel
+        else ""
+    )
+    txt_lvl = f"{label}{val_txt}"
+    draw.rectangle(
+        [x_start + 4, max(14, y_pos - 16), x_start + 132, max(30, y_pos - 2)],
+        fill=(11, 15, 23, 215),
+        outline=col_lvl,
+        width=1,
+    )
+    draw.text(
+        (x_start + 8, max(15, y_pos - 15)),
+        txt_lvl,
+        fill=col_lvl,
+        font=font,
+    )
+
+  # Flèche de projection de l'ENTRÉE vers TP3 (la suite probable)
   x_mid = int((x_start + x_end) * 0.5)
   y_mid = int((y_entry + y_target) * 0.5)
   arrow_w = max(4, int(min(w, h) * 0.006))
@@ -414,51 +441,32 @@ def annoter_capture_xtb(
       draw, x_mid, y_mid, x_end, y_target, col_main, width=arrow_w
   )
 
-  font = ImageFont.load_default()
-  box_h = max(44, int(h * 0.09))
+  # Bandeau d'explication en haut de la photo
+  box_h = max(50, int(h * 0.10))
   draw.rectangle(
       [12, 12, w - 12, 12 + box_h],
-      fill=(11, 15, 23, 225),
+      fill=(11, 15, 23, 228),
       outline=col_main,
       width=2,
   )
 
   if plan_visuel:
     ligne1 = (
-        f"{sens_txt} | Entrée {formater_prix(plan_visuel['entree'])} -> TP1"
-        f" {formater_prix(plan_visuel['tp1'])} | SL"
+        f"{sens_txt} | Prix {formater_prix(plan_visuel['prix'])} | Entrée"
+        f" {formater_prix(plan_visuel['entree'])} | SL"
         f" {formater_prix(plan_visuel['stop'])}"
     )
     ligne2 = (
-        f"Bougies photo: {pct_vert:.0f}% vertes | {plan_visuel['explication']}"
+        f"TP1 {formater_prix(plan_visuel['tp1'])} -> TP2"
+        f" {formater_prix(plan_visuel['tp2'])} -> TP3"
+        f" {formater_prix(plan_visuel['tp3'])} | {plan_visuel['explication']}"
     )
   else:
     ligne1 = f"{sens_txt} ({pct_vert:.0f}% bougies vertes)"
-    ligne2 = (
-        "Bleu = Entrée | Vert = TP1 (objectif) | Rouge = SL (invalidation)"
-    )
+    ligne2 = "Niveaux synchronisés : ENTRÉE, SL, TP1, TP2, TP3"
 
   draw.text((24, 20), ligne1, fill=(241, 245, 249, 255), font=font)
-  draw.text((24, 36), ligne2, fill=(148, 163, 184, 255), font=font)
-
-  draw.text(
-      (x_start + 6, max(16, y_tp1 - 14)),
-      "TP1",
-      fill=(52, 211, 153, 255),
-      font=font,
-  )
-  draw.text(
-      (x_start + 6, max(16, y_entry - 14)),
-      "ENTREE",
-      fill=(96, 165, 250, 255),
-      font=font,
-  )
-  draw.text(
-      (x_start + 6, max(16, y_sl - 14)),
-      "SL",
-      fill=(248, 113, 113, 255),
-      font=font,
-  )
+  draw.text((24, 38), ligne2, fill=(148, 163, 184, 255), font=font)
 
   return Image.alpha_composite(canvas, overlay).convert("RGB")
 
@@ -1420,24 +1428,30 @@ def afficher_capture_annotee(cible_courante: dict) -> None:
     return
   est_hausse = bool(cible_courante["est_hausse"])
   plan_vis = {
+      "prix": cible_courante["prix"],
       "entree": cible_courante["entree"],
-      "tp1": cible_courante["tp1"],
       "stop": cible_courante["stop"],
+      "tp1": cible_courante["tp1"],
+      "tp2": cible_courante["tp2"],
+      "tp3": cible_courante["tp3"],
       "explication": (
-          f"{'Flèche vers TP1' if est_hausse else 'Flèche vers SSL/TP1'} •"
+          f"{'Flèche vers TP3' if est_hausse else 'Flèche vers TP3'} •"
           f" {cible_courante['timing_info']['verdict_timing']}"
       ),
   }
   info_photo = analyser_capture_locale(capture_graph, plan_vis)
   if info_photo and info_photo.get("image_annotee") is not None:
-    st.markdown("### 🖼️ Ta capture XTB annotée (suite probable & zones)")
+    st.markdown("### 🖼️ Ta capture XTB annotée (ENTRÉE, SL, TP1, TP2, TP3)")
     st.image(
         info_photo["image_annotee"],
         use_container_width=True,
         caption=(
-            f"Lecture : {info_photo['resume']} | Bleu = Entrée,"
-            f" Vert = TP1 ({formater_prix(cible_courante['tp1'])}), Rouge = SL"
-            f" ({formater_prix(cible_courante['stop'])})"
+            f"Lecture : {info_photo['resume']} | Entrée"
+            f" {formater_prix(cible_courante['entree'])} | SL"
+            f" {formater_prix(cible_courante['stop'])} | TP1"
+            f" {formater_prix(cible_courante['tp1'])} | TP2"
+            f" {formater_prix(cible_courante['tp2'])} | TP3"
+            f" {formater_prix(cible_courante['tp3'])}"
         ),
     )
 
@@ -1577,6 +1591,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   prix_act = cible_courante["prix"]
   entree_auto = cible_courante["entree"]
   tp1_auto = cible_courante["tp1"]
+  tp2_auto = cible_courante["tp2"]
   tp3_auto = cible_courante["tp3"]
   stop_auto = cible_courante["stop"]
   bt_info = cible_courante.get("bt_info", {})
@@ -1586,9 +1601,9 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       f"{actif_cible} ({cfg['intervalle']}) • <b>{act['action']}</b> •"
       f" {liq_info['figure_txt']}<br>"
       f"<span style='font-size:12px;color:#cbd5e1;'>"
-      f"Entrée: {formater_prix(entree_auto)} | TP1: {formater_prix(tp1_auto)}"
-      f" | TP3: {formater_prix(tp3_auto)} | SL: {formater_prix(stop_auto)}"
-      f" | Gain: +{cible_courante['gain_eur']:.2f}€</span>"
+      f"Entrée: {formater_prix(entree_auto)} | SL: {formater_prix(stop_auto)}"
+      f" | TP1: {formater_prix(tp1_auto)} | TP2: {formater_prix(tp2_auto)}"
+      f" | TP3: {formater_prix(tp3_auto)}</span>"
   )
 
   fig = make_subplots(
@@ -1712,20 +1727,10 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
     fig.add_hline(
         y=entree_auto,
         line_dash="solid",
-        line_width=1.4,
-        line_color="#60a5fa",
-        annotation_text="ENTRÉE",
-        annotation_position="left",
-        row=1,
-        col=1,
-    )
-    fig.add_hline(
-        y=tp1_auto,
-        line_dash="dash",
         line_width=1.5,
-        line_color="#34d399",
-        annotation_text="TP1",
-        annotation_position="right",
+        line_color="#60a5fa",
+        annotation_text=f"ENTRÉE {formater_prix(entree_auto)}",
+        annotation_position="left",
         row=1,
         col=1,
     )
@@ -1734,7 +1739,37 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
         line_dash="dash",
         line_width=1.5,
         line_color="#f87171",
-        annotation_text="SL",
+        annotation_text=f"SL {formater_prix(stop_auto)}",
+        annotation_position="right",
+        row=1,
+        col=1,
+    )
+    fig.add_hline(
+        y=tp1_auto,
+        line_dash="dash",
+        line_width=1.5,
+        line_color="#6ee7b7",
+        annotation_text=f"TP1 {formater_prix(tp1_auto)}",
+        annotation_position="right",
+        row=1,
+        col=1,
+    )
+    fig.add_hline(
+        y=tp2_auto,
+        line_dash="dot",
+        line_width=1.5,
+        line_color="#34d399",
+        annotation_text=f"TP2 {formater_prix(tp2_auto)}",
+        annotation_position="right",
+        row=1,
+        col=1,
+    )
+    fig.add_hline(
+        y=tp3_auto,
+        line_dash="dot",
+        line_width=1.8,
+        line_color="#10b981",
+        annotation_text=f"TP3 {formater_prix(tp3_auto)}",
         annotation_position="right",
         row=1,
         col=1,
@@ -1745,8 +1780,9 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       df_cible.index[-1] + pas_temps * 3,
       df_cible.index[-1] + pas_temps * 6,
       df_cible.index[-1] + pas_temps * 9,
+      df_cible.index[-1] + pas_temps * 12,
   ]
-  y_proj = [prix_act, entree_auto, tp1_auto, tp3_auto]
+  y_proj = [prix_act, entree_auto, tp1_auto, tp2_auto, tp3_auto]
   fig.add_trace(
       go.Scatter(
           x=x_proj,
@@ -1805,10 +1841,15 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   fig.update_yaxes(side="right", row=1, col=1)
   fig.update_yaxes(side="right", range=[0, 100], row=2, col=1)
 
+  sig_niveaux = (
+      f"{round(entree_auto, 2)}_{round(stop_auto, 2)}_{round(tp1_auto, 2)}"
+  )
   uirev = (
       f"lock_{actif_cible}_{horizon_choix}"
       if st.session_state.zoom_pause_active
-      else f"free_{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}"
+      else (
+          f"free_{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}_{sig_niveaux}"
+      )
   )
   fig.update_layout(
       template="plotly_dark",
@@ -1863,7 +1904,7 @@ def afficher_lexique_sigles() -> None:
           <thead><tr><th>Sigle</th><th>Signification</th></tr></thead>
           <tbody>
             <tr><td><b>BUY / SELL</b></td><td>Achat / Vente</td></tr>
-            <tr><td><b>TP1 / TP3</b></td><td>Objectifs de prise de profit</td></tr>
+            <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
             <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
             <tr><td><b>BSL / SSL</b></td><td>Liquidité haute / basse</td></tr>
           </tbody>
@@ -1880,15 +1921,16 @@ if hasattr(st, "fragment") and auto_chiffres_actif:
 
   @st.fragment(run_every=float(vitesse_sec))
   def _fragment_chiffres() -> None:
-    afficher_chiffres_live()
+    courant = afficher_chiffres_live()
+    afficher_capture_annotee(courant)
 
   _fragment_chiffres()
 else:
-  afficher_chiffres_live()
+  courant = afficher_chiffres_live()
+  afficher_capture_annotee(courant)
 
 donnees_graph = st.session_state.dernier_calcul_actif.get(actif_cible)
 if donnees_graph is not None:
-  afficher_capture_annotee(donnees_graph)
   afficher_graphique_seul(donnees_graph)
 
 afficher_journal_virtuel()
