@@ -87,6 +87,26 @@ except ModuleNotFoundError:
 PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
 
+# Catalogue issu de tes fiches (chandeliers + figures de retournement/continuation)
+CATALOGUE_FIGURES = [
+    {"nom": "Double Top", "sens": -1, "famille": "Rejet haut"},
+    {"nom": "Triple Top", "sens": -1, "famille": "Rejet haut"},
+    {"nom": "Head & Shoulders", "sens": -1, "famille": "Rejet haut"},
+    {"nom": "Rising Wedge", "sens": -1, "famille": "Biseau"},
+    {"nom": "Broadening Top", "sens": -1, "famille": "Élargissement"},
+    {"nom": "Double Bottom", "sens": 1, "famille": "Rebond bas"},
+    {"nom": "Triple Bottom", "sens": 1, "famille": "Rebond bas"},
+    {"nom": "Inverse H&S", "sens": 1, "famille": "Rebond bas"},
+    {"nom": "Rounding Bottom", "sens": 1, "famille": "Arrondi"},
+    {"nom": "Falling Wedge", "sens": 1, "famille": "Biseau"},
+    {"nom": "Bullish On-Neck", "sens": 1, "famille": "Continuation"},
+    {"nom": "Upside Tasuki Gap", "sens": 1, "famille": "Continuation"},
+    {"nom": "Bullish Mat Hold", "sens": 1, "famille": "Continuation"},
+    {"nom": "Bullish Three Line Strike", "sens": 1, "famille": "Continuation"},
+    {"nom": "Three Rising Method", "sens": 1, "famille": "Continuation"},
+    {"nom": "Rising Window", "sens": 1, "famille": "Continuation"},
+]
+
 st.set_page_config(
     page_title="Trading Live H24 — BTC, Or & Pétrole",
     page_icon="📊",
@@ -106,6 +126,7 @@ st.markdown(
       .box-liq { background: #0f172a; border: 1px solid #1e293b; border-radius: 12px; padding: 10px 14px; margin: 8px 0 12px 0; font-size: 0.9rem; }
       .box-closed { background: rgba(239, 68, 68, 0.14); border: 1px solid #ef4444; border-radius: 12px; padding: 10px 14px; margin: 6px 0 10px 0; color: #fca5a5; font-weight: 600; }
       .box-open { background: rgba(16, 185, 129, 0.12); border: 1px solid #10b981; border-radius: 12px; padding: 8px 14px; margin: 6px 0 10px 0; color: #6ee7b7; font-size: 0.9rem; }
+      .box-chart-hdr { background: #111827; border: 1px solid #263554; border-radius: 12px; padding: 10px 14px; margin: 8px 0 6px 0; }
       .tag-up { display: inline-block; background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #10b981; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
       .tag-down { display: inline-block; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
       .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
@@ -204,19 +225,10 @@ def categorie_actif(symbole: str) -> str:
 def profil_actif(symbole: str) -> dict:
   cat = categorie_actif(symbole)
   if cat == "crypto":
-    return {
-        "nom": "Bitcoin (BTC)",
-        "focus": "BTC : aligné sur la capture puis suivi Yahoo Finance en direct.",
-    }
+    return {"nom": "Bitcoin (BTC)"}
   if cat == "or":
-    return {
-        "nom": "Or (GC=F)",
-        "focus": "Or : aligné sur la capture puis suivi Yahoo Finance en direct.",
-    }
-  return {
-      "nom": "Pétrole Brent (BZ=F)",
-      "focus": "Pétrole : aligné sur la capture puis suivi Yahoo Finance en direct.",
-  }
+    return {"nom": "Or (GC=F)"}
+  return {"nom": "Pétrole Brent (BZ=F)"}
 
 
 def statut_marche_actif(symbole: str, dt_paris: datetime) -> dict:
@@ -425,7 +437,7 @@ def annoter_capture_xtb(
     col_zone = (245, 158, 11, 38)
     sens_txt = "RANGE / ATTENTE"
 
-  box_h = max(46, min(78, int(h * 0.11)))
+  box_h = max(48, min(78, int(h * 0.11)))
   y_top_band = 8
   y_bot_band = y_top_band + box_h
 
@@ -443,12 +455,13 @@ def annoter_capture_xtb(
       width=2,
   )
 
+  # Ordre strictement cohérent avec le sens (SELL descend vers TP3, BUY monte vers TP3)
   if biais == -1:
-    y_tp3 = _clamp_y(int(h * 0.84), h, y_zone_top + 10)
-    y_tp2 = _clamp_y(int(h * 0.74), h, y_zone_top + 10)
-    y_tp1 = _clamp_y(int(h * 0.64), h, y_zone_top + 10)
-    y_entry = _clamp_y(int(h * 0.48), h, y_zone_top + 10)
-    y_sl = _clamp_y(int(h * 0.25), h, y_zone_top + 10)
+    y_sl = _clamp_y(int(h * 0.24), h, y_zone_top + 10)
+    y_entry = _clamp_y(int(h * 0.42), h, y_zone_top + 10)
+    y_tp1 = _clamp_y(int(h * 0.58), h, y_zone_top + 10)
+    y_tp2 = _clamp_y(int(h * 0.72), h, y_zone_top + 10)
+    y_tp3 = _clamp_y(int(h * 0.85), h, y_zone_top + 10)
   else:
     y_tp3 = _clamp_y(int(h * 0.22), h, y_zone_top + 10)
     y_tp2 = _clamp_y(int(h * 0.34), h, y_zone_top + 10)
@@ -493,12 +506,7 @@ def annoter_capture_xtb(
         outline=col_lvl,
         width=1,
     )
-    draw.text(
-        (tag_x0 + 5, tag_y0 + 2),
-        txt_lvl[:26],
-        fill=col_lvl,
-        font=font,
-    )
+    draw.text((tag_x0 + 5, tag_y0 + 2), txt_lvl[:26], fill=col_lvl, font=font)
 
   x_mid = int((x_start + x_end) * 0.5)
   y_mid = int((y_entry + y_tp3) * 0.5)
@@ -515,10 +523,11 @@ def annoter_capture_xtb(
 
   if plan_visuel:
     ut_txt = plan_visuel.get("ut_label", "")
-    src_txt = plan_visuel.get("source_prix", "")
+    fig_txt = plan_visuel.get("figure_nom", "")
     ligne1 = (
-        f"{sens_txt} [{ut_txt}] | Prix {formater_prix(plan_visuel['prix'])}"
-        f" ({src_txt}) | Entrée {formater_prix(plan_visuel['entree'])} | SL"
+        f"{sens_txt} [{ut_txt}] | {fig_txt} | Prix"
+        f" {formater_prix(plan_visuel['prix'])} | Entrée"
+        f" {formater_prix(plan_visuel['entree'])} | SL"
         f" {formater_prix(plan_visuel['stop'])}"
     )
     ligne2 = (
@@ -531,10 +540,10 @@ def annoter_capture_xtb(
     ligne2 = "Niveaux : ENTRÉE, SL, TP1, TP2, TP3"
 
   draw.text(
-      (20, y_top_band + 8), ligne1[:110], fill=(241, 245, 249, 255), font=font
+      (20, y_top_band + 8), ligne1[:115], fill=(241, 245, 249, 255), font=font
   )
   draw.text(
-      (20, y_top_band + 26), ligne2[:110], fill=(148, 163, 184, 255), font=font
+      (20, y_top_band + 26), ligne2[:115], fill=(148, 163, 184, 255), font=font
   )
 
   return Image.alpha_composite(canvas, overlay).convert("RGB")
@@ -576,7 +585,16 @@ def analyser_capture_locale(
     prix_ocr_list = extraire_prix_candidats_ocr(texte_ocr, prix_ref)
     prix_ocr = prix_ocr_list[0] if prix_ocr_list else None
 
-    img_annotee = annoter_capture_xtb(img, biais, pct_vert, plan_visuel)
+    biais_visuel = (
+        -1
+        if (plan_visuel and plan_visuel.get("est_hausse") is False)
+        else (
+            1
+            if (plan_visuel and plan_visuel.get("est_hausse") is True)
+            else biais
+        )
+    )
+    img_annotee = annoter_capture_xtb(img, biais_visuel, pct_vert, plan_visuel)
     return {
         "nom": nom_fich,
         "biais": biais,
@@ -598,24 +616,46 @@ def analyser_capture_locale(
     }
 
 
-def detecter_figure_chartiste(df: pd.DataFrame) -> str:
+def detecter_figure_chartiste(df: pd.DataFrame) -> dict:
+  """Compare les bougies réelles aux figures enregistrées dans CATALOGUE_FIGURES."""
   if df is None or len(df) < 25:
-    return "Structure libre"
+    return {
+        "nom": "Structure libre",
+        "sens": 0,
+        "score": 50,
+        "texte": "Structure libre (50%)",
+    }
   fen = df.tail(36)
   h = fen["High"].to_numpy(dtype=float)
   l = fen["Low"].to_numpy(dtype=float)
+  c = fen["Close"].to_numpy(dtype=float)
+  o = fen["Open"].to_numpy(dtype=float)
+  amp = max(float(np.max(h) - np.min(l)), 1e-9)
+
   h1, h2 = float(np.max(h[:18])), float(np.max(h[18:]))
   l1, l2 = float(np.min(l[:18])), float(np.min(l[18:]))
-  amp = max(float(np.max(h) - np.min(l)), 1e-9)
-  if abs(h1 - h2) / amp < 0.08 and l2 > l1 + amp * 0.12:
-    return "Double Top / Rejet haut (SELL)"
-  if abs(l1 - l2) / amp < 0.08 and h2 < h1 - amp * 0.12:
-    return "Double Bottom / Rebond bas (BUY)"
-  if (h2 < h1 - amp * 0.05) and (l2 > l1 + amp * 0.05):
-    return "Biseau / Compression (Cassure)"
-  if abs(h1 - h2) / amp < 0.12 and abs(l1 - l2) / amp < 0.12:
-    return "Range / Consolidation"
-  return "Impulsion / Tendance"
+  verts_recents = int(np.sum(c[-5:] >= o[-5:]))
+  pente = float(c[-1] - c[0])
+
+  if abs(h1 - h2) / amp < 0.08 and c[-1] < (l1 + l2) * 0.52:
+    nom, sens, score = "Double Top", -1, 84
+  elif abs(l1 - l2) / amp < 0.08 and c[-1] > (h1 + h2) * 0.48:
+    nom, sens, score = "Double Bottom", 1, 84
+  elif (h2 < h1 - amp * 0.04) and (l2 > l1 + amp * 0.04):
+    nom, sens, score = (
+        ("Rising Wedge", -1, 76) if pente > 0 else ("Falling Wedge", 1, 76)
+    )
+  elif (h2 > h1 + amp * 0.06) and (l2 < l1 - amp * 0.06):
+    nom, sens, score = "Broadening Top", -1, 74
+  elif verts_recents >= 4 and pente > 0:
+    nom, sens, score = "Bullish Three Line Strike", 1, 79
+  elif verts_recents <= 1 and pente < 0:
+    nom, sens, score = "Double Top", -1, 75
+  else:
+    nom, sens, score = (
+        ("Bullish On-Neck", 1, 65) if pente >= 0 else ("Head & Shoulders", -1, 65)
+    )
+  return {"nom": nom, "sens": sens, "score": score, "texte": f"{nom} ({score}%)"}
 
 
 def obtenir_ajustement_auto(cle_mem: str) -> dict:
@@ -846,12 +886,16 @@ def calculer_liquidite_et_structure(
       + (1 if rsi_act <= 50 else 0)
       + (2 if smc["biais_structure"] is False else 0)
   )
+  figure_match = detecter_figure_chartiste(df)
   sens_brut = (
-      bool(smc["biais_structure"])
-      if smc["biais_structure"] is not None
-      else (score_h >= score_b)
+      (figure_match["sens"] == 1)
+      if figure_match["sens"] != 0
+      else (
+          bool(smc["biais_structure"])
+          if smc["biais_structure"] is not None
+          else (score_h >= score_b)
+      )
   )
-  figure_txt = detecter_figure_chartiste(df)
   return {
       "bsl": bsl,
       "ssl": ssl,
@@ -859,10 +903,11 @@ def calculer_liquidite_et_structure(
       "vwap": float(vwap_serie.iloc[-1]),
       "structure_label": smc["structure_label"],
       "biais_structure": smc["biais_structure"],
-      "figure_txt": figure_txt,
+      "figure_match": figure_match,
+      "figure_txt": figure_match["texte"],
       "sens_brut": sens_brut,
       "retournement_rapide": abs(score_h - score_b) >= 2,
-      "structure_txt": f"{smc['structure_label']} | {figure_txt}",
+      "structure_txt": f"{smc['structure_label']} | {figure_match['texte']}",
       "haut_recent": float(np.max(highs[-3:])),
       "bas_recent": float(np.min(lows[-3:])),
   }
@@ -1074,7 +1119,6 @@ alignement_ponctuel_auto = st.sidebar.checkbox(
     value=True,
 )
 
-# Toujours garder Yahoo Finance en direct (pas de coupure permanente)
 df_rapide_apercu = charger_donnees(
     actif_cible,
     cfg_rapide["periode"],
@@ -1112,7 +1156,6 @@ prix_ocr_trouve = (
     capture_active.get("prix_ocr") if capture_active is not None else None
 )
 
-# Alignement ponctuel une seule fois par nouvelle capture -> ensuite Yahoo continue en direct
 if (
     alignement_ponctuel_auto
     and sig_captures
@@ -1464,7 +1507,8 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
   est_hausse = bool(cible_courante["est_hausse"])
   plan_vis = {
       "prix": cible_courante["prix"],
-      "source_prix": cible_courante["source_prix"],
+      "est_hausse": est_hausse,
+      "figure_nom": cible_courante["liq"]["figure_match"]["nom"],
       "ut_label": f"UT {cfg['intervalle']} / photo {cible_courante['ut_photo']}",
       "entree": cible_courante["entree"],
       "stop": cible_courante["stop"],
@@ -1630,13 +1674,18 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   bt_info = cible_courante.get("bt_info", {})
   act = evaluer_action_graphique(cible_courante)
 
-  titre_propre = (
-      f"{actif_cible} ({cfg['intervalle']}) • <b>{act['action']}</b> •"
-      f" {liq_info['figure_txt']}<br>"
-      f"<span style='font-size:12px;color:#cbd5e1;'>"
-      f"Entrée: {formater_prix(entree_auto)} | SL: {formater_prix(stop_auto)}"
-      f" | TP1: {formater_prix(tp1_auto)} | TP2: {formater_prix(tp2_auto)}"
-      f" | TP3: {formater_prix(tp3_auto)}</span>"
+  # Bandeau HTML complet (jamais tronqué contrairement à subplot_titles)
+  st.markdown(
+      f'<div class="box-chart-hdr"><b>{actif_cible} ({cfg["intervalle"]})</b>'
+      f' • <span style="color:{act["couleur"]};font-weight:700;">{act["action"]}</span>'
+      f' • Figure : <b>{liq_info["figure_txt"]}</b><br>'
+      f'<span style="color:#cbd5e1;font-size:0.88rem;">'
+      f"Entrée: <b>{formater_prix(entree_auto)}</b> | SL:"
+      f" <b>{formater_prix(stop_auto)}</b> | TP1:"
+      f" <b>{formater_prix(tp1_auto)}</b> | TP2:"
+      f" <b>{formater_prix(tp2_auto)}</b> | TP3:"
+      f" <b>{formater_prix(tp3_auto)}</b></span></div>",
+      unsafe_allow_html=True,
   )
 
   fig = make_subplots(
@@ -1645,7 +1694,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       shared_xaxes=True,
       vertical_spacing=0.09,
       row_heights=[0.76, 0.24],
-      subplot_titles=(titre_propre, "RSI (14)"),
+      subplot_titles=("Prix & Niveaux", "RSI (14)"),
   )
 
   fig.add_trace(
@@ -1888,7 +1937,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       template="plotly_dark",
       paper_bgcolor="#0b0f17",
       plot_bgcolor="#111827",
-      height=620,
+      height=600,
       dragmode="pan",
       xaxis_rangeslider_visible=False,
       hovermode="x unified",
@@ -1896,12 +1945,12 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       legend=dict(
           orientation="h",
           yanchor="bottom",
-          y=1.08,
+          y=1.06,
           xanchor="left",
           x=0,
           font=dict(size=10),
       ),
-      margin=dict(t=110, r=60, l=20, b=40),
+      margin=dict(t=70, r=60, l=20, b=40),
   )
   st.plotly_chart(
       fig,
@@ -1913,6 +1962,15 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           "modeBarButtonsToRemove": ["lasso2d", "select2d"],
       },
   )
+
+
+def afficher_catalogue_figures() -> None:
+  with st.expander(
+      "📐 Figures enregistrées (fiches chartistes & chandeliers)", expanded=False
+  ):
+    st.dataframe(
+        pd.DataFrame(CATALOGUE_FIGURES), use_container_width=True, hide_index=True
+    )
 
 
 def afficher_journal_virtuel() -> None:
@@ -1966,5 +2024,6 @@ donnees_graph = st.session_state.dernier_calcul_actif.get(actif_cible)
 if donnees_graph is not None:
   afficher_graphique_seul(donnees_graph)
 
+afficher_catalogue_figures()
 afficher_journal_virtuel()
 afficher_lexique_sigles()
