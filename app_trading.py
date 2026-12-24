@@ -180,8 +180,6 @@ for cle_init, val_init in [
     ("zoom_pause_active", False),
     ("zoom_reset_seq", 0),
     ("nb_bougies_visibles", 120),
-    ("ecarts_reperes", {}),
-    ("captures_alignees_sig", {}),
     ("dernier_calcul_actif", {}),
     ("trades_virtuels", {}),
     ("journal_virtuel", memoire_init.get("journal_virtuel", [])),
@@ -1221,20 +1219,13 @@ chiffres_choix = st.sidebar.selectbox(
 cfg_rapide = config_chiffres_rapides[chiffres_choix]
 
 captures_xtb = st.sidebar.file_uploader(
-    "Captures XTB (1 ou plusieurs UT)",
+    "Captures XTB (référence visuelle uniquement)",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key="captures_graph_xtb",
 )
-aligner_photo = st.sidebar.checkbox(
-    "Aligner le sens sur la capture XTB", value=False
-)
 auto_ut_photo = st.sidebar.checkbox(
     "Détecter l'UT de la capture (M5/H1/1D)", value=True
-)
-alignement_ponctuel_auto = st.sidebar.checkbox(
-    "S'aligner sur capture puis suivre Yahoo",
-    value=False,
 )
 
 df_rapide_apercu = charger_donnees(
@@ -1267,61 +1258,17 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
-sig_captures = "|".join(
-    f"{c['nom']}:{c['prix_ocr']}" for c in analyses_captures
-)
 prix_ocr_trouve = (
     capture_active.get("prix_ocr") if capture_active is not None else None
 )
-
-if (
-    alignement_ponctuel_auto
-    and sig_captures
-    and prix_ocr_trouve
-    and prix_brut_yahoo > 0
-    and st.session_state.captures_alignees_sig.get(actif_cible) != sig_captures
-):
-  delta_ocr = float(prix_ocr_trouve - prix_brut_yahoo)
-  if abs(delta_ocr) / max(prix_brut_yahoo, 1e-9) < 0.02:
-    st.session_state.ecarts_reperes[actif_cible] = delta_ocr
-    st.session_state.captures_alignees_sig[actif_cible] = sig_captures
-
-ecart_actuel = float(st.session_state.ecarts_reperes.get(actif_cible, 0.0))
-prix_aligne_init = float(
-    round(prix_brut_yahoo + ecart_actuel, 4) if prix_brut_yahoo > 0 else 0.0
-)
-
-cle_prix_aligne = f"prix_xtb_aligne_{actif_cible}"
-if (
-    st.session_state.get("align_actif_courant") != actif_cible
-    or cle_prix_aligne not in st.session_state
-):
-  st.session_state["align_actif_courant"] = actif_cible
-  st.session_state[cle_prix_aligne] = prix_aligne_init
-
-prix_repere_saisi = st.sidebar.number_input(
-    "Prix d'alignement capture XTB",
-    min_value=0.0,
-    step=0.1,
-    format="%.4f",
-    key=cle_prix_aligne,
-)
-
-col_r1, col_r2 = st.sidebar.columns(2)
-if (
-    col_r1.button("S'aligner")
-    and prix_repere_saisi > 0
-    and prix_brut_yahoo > 0
-):
-  st.session_state.ecarts_reperes[actif_cible] = float(
-      prix_repere_saisi - prix_brut_yahoo
+if prix_ocr_trouve and prix_brut_yahoo > 0:
+  ecart_ocr = float(prix_ocr_trouve - prix_brut_yahoo)
+  st.sidebar.caption(
+      f"OCR capture : {formater_prix(prix_ocr_trouve)} (écart"
+      f" {ecart_ocr:+.2f} vs Yahoo — non appliqué)"
   )
-  st.session_state.captures_alignees_sig[actif_cible] = sig_captures
-  st.rerun()
-if col_r2.button("Déverrouiller"):
-  st.session_state.ecarts_reperes.pop(actif_cible, None)
-  st.session_state.captures_alignees_sig.pop(actif_cible, None)
-  st.session_state.pop(cle_prix_aligne, None)
+
+if st.sidebar.button("🔄 Resynchroniser Yahoo"):
   st.session_state.nonce_fetch += 1
   for k in list(st.session_state.dernier_df_valide.keys()):
     if k.startswith(f"{actif_cible}|"):
@@ -1365,17 +1312,14 @@ if st.sidebar.button("🔍 Figer graphique"):
   st.rerun()
 
 
-def analyser_journee_1d(symbole: str, offset_repere: float) -> dict:
+def analyser_journee_1d(symbole: str, offset_repere: float = 0.0) -> dict:
+  _ = offset_repere
   df_1d = charger_donnees(
       symbole, "1y", "1d", min_lignes=25, utiliser_tick_yf=True
   )
   if df_1d is None or df_1d.empty:
     return {"biais_jour": None, "sens_txt": "N/A"}
-  df_j = df_1d.copy()
-  if offset_repere != 0.0:
-    for c in ("Open", "High", "Low", "Close"):
-      df_j[c] = df_j[c] + offset_repere
-  smc_j = analyser_structure_smc(df_j)
+  smc_j = analyser_structure_smc(df_1d)
   b = smc_j["biais_structure"]
   return {
       "biais_jour": b,
@@ -1409,19 +1353,12 @@ def calculer_actif_auto(
   if df_calc is None or df_calc.empty:
     df_calc = df_graph
 
-  offset = float(st.session_state.ecarts_reperes.get(symbole, 0.0))
-  source_prix = (
-      "Yahoo + aligné capture" if offset != 0.0 else "Yahoo Finance direct"
-  )
-
-  journee_info = analyser_journee_1d(symbole, offset)
+  # Yahoo Finance reste toujours prioritaire, même avec une capture d'écran.
+  source_prix = "Yahoo Finance direct"
+  journee_info = analyser_journee_1d(symbole, 0.0)
 
   df_g = df_graph.copy()
   df_c = df_calc.copy()
-  if offset != 0.0:
-    for c in ("Open", "High", "Low", "Close"):
-      df_g[c] = df_g[c] + offset
-      df_c[c] = df_c[c] + offset
 
   df_g["EMA_21"] = EMAIndicator(
       close=df_g["Close"], window=min(21, len(df_g))
@@ -1444,7 +1381,7 @@ def calculer_actif_auto(
   prix_v = float(df_c["Close"].iloc[-1])
   prix_g = float(df_g["Close"].iloc[-1])
   cle_mem = f"{symbole}|{cfg['intervalle']}"
-  cle_plan = f"{symbole}|{cfg['intervalle']}|offset:{round(offset, 2)}"
+  cle_plan = f"{symbole}|{cfg['intervalle']}|yahoo"
   aj = obtenir_ajustement_auto(cle_mem)
   bt_info = executer_essais_historiques(cle_mem, df_g, cfg["mult_stop"])
   liq = calculer_liquidite_et_structure(
@@ -1454,27 +1391,9 @@ def calculer_actif_auto(
   hausse_b, bougies_val, trois_val = evaluer_3_bougies_persistant(
       df_g, liq["sens_brut"], simuler_3_3
   )
-  photo_appliquee = False
   ut_photo = (
       capture_active.get("ut_detectee") if capture_active is not None else None
   )
-  pente_reelle = (
-      float(df_g["Close"].iloc[-1] - df_g["Close"].iloc[-5])
-      if len(df_g) >= 5
-      else 0.0
-  )
-  if (
-      symbole == actif_cible
-      and aligner_photo
-      and capture_active is not None
-      and capture_active["biais"] != 0
-  ):
-    sens_photo_ok = (capture_active["biais"] == 1 and pente_reelle >= 0) or (
-        capture_active["biais"] == -1 and pente_reelle <= 0
-    )
-    if sens_photo_ok:
-      hausse_b = capture_active["biais"] == 1
-      photo_appliquee = True
 
   trois_validees = bool(trois_val)
   biais_j = journee_info["biais_jour"]
@@ -1542,7 +1461,7 @@ def calculer_actif_auto(
       "df": df_g,
       "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
-      "photo_appliquee": photo_appliquee,
+      "photo_appliquee": False,
       "ut_photo": ut_photo or "auto",
       "source_prix": source_prix,
       "prix": prix_v,
@@ -1658,14 +1577,16 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
       "figure_nom": fig_nom_vis,
       "schema_valide": schema_valide,
       "afficher_sous_seuil": bool(afficher_schema_sous_seuil),
-      "ut_label": f"UT {cfg['intervalle']} / photo {cible_courante['ut_photo']}",
+      "ut_label": f"UT {cfg['intervalle']} / Yahoo prioritaire",
       "entree": cible_courante["entree"],
       "stop": cible_courante["stop"],
       "tp1": cible_courante["tp1"],
       "tp2": cible_courante["tp2"],
       "tp3": cible_courante["tp3"],
   }
-  st.markdown("### 🖼️ Captures XTB annotées (Schéma, verdict & niveaux)")
+  st.markdown(
+      "### 🖼️ Captures XTB annotées (Courbe Yahoo Finance prioritaire)"
+  )
   for f_img in captures_xtb:
     info_photo = analyser_capture_locale(
         f_img, plan_vis, prix_ref=cible_courante["prix"]
@@ -1714,16 +1635,11 @@ def afficher_chiffres_live() -> dict:
         unsafe_allow_html=True,
     )
 
-  photo_tag = (
-      f" | 🖼️ <b>Sens calé photo ({cible_courante['ut_photo']})</b>"
-      if cible_courante.get("photo_appliquee")
-      else ""
-  )
   classe_timing = "box-timing-go" if t_info["bon_moment"] else "box-timing-wait"
   st.markdown(
       f'<div class="{classe_timing}">⏱️ <b>Timing :</b>'
       f" {t_info['verdict_timing']} | 🧪 <b>Essais ({bt_info['essais']}) :</b>"
-      f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}%{photo_tag}</div>",
+      f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}%</div>",
       unsafe_allow_html=True,
   )
   st.markdown(
