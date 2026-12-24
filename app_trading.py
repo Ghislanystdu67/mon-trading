@@ -1,4 +1,5 @@
 from datetime import datetime, time
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -86,6 +87,7 @@ except ModuleNotFoundError:
 
 PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
+DUREE_CALAGE_SECONDES = 120.0
 
 CATALOGUE_FIGURES = [
     {"nom": "Double sommet", "sens": -1, "famille": "Rejet haut"},
@@ -186,6 +188,7 @@ for cle_init, val_init in [
     ("ajustements_auto", memoire_init.get("ajustements_auto", {})),
     ("backtest_cache", {}),
     ("nonce_fetch", 0),
+    ("calage_capture", None),
 ]:
   if cle_init not in st.session_state:
     st.session_state[cle_init] = val_init
@@ -389,9 +392,11 @@ def extraire_prix_candidats_ocr(texte: str, prix_ref: float) -> list[float]:
     except Exception:
       pass
   if prix_ref > 0:
-    proches = [v for v in vals if 0.95 * prix_ref <= v <= 1.05 * prix_ref]
-    return proches if proches else []
-  return vals
+    proches = [
+        v for v in vals if abs(v - prix_ref) / max(prix_ref, 1e-9) < 0.15
+    ]
+    return proches[:1] if proches else []
+  return vals[:1] if vals else []
 
 
 def profil_schema_normalise(nom_figure: str) -> np.ndarray:
@@ -649,6 +654,9 @@ def analyser_capture_locale(
   nom_fich = getattr(fichier_img, "name", "")
   try:
     fichier_img.seek(0)
+    raw = fichier_img.read()
+    empreinte = hashlib.sha256(raw).hexdigest()[:16]
+    fichier_img.seek(0)
     img = Image.open(fichier_img).convert("RGB")
     w, h = img.size
     zone = img.crop(
@@ -686,6 +694,7 @@ def analyser_capture_locale(
     )
     img_annotee = annoter_capture_xtb(img, biais_visuel, pct_vert, plan_visuel)
     return {
+        "empreinte": empreinte,
         "nom": nom_fich,
         "biais": biais,
         "pct_vert": pct_vert,
@@ -696,6 +705,7 @@ def analyser_capture_locale(
     }
   except Exception:
     return {
+        "empreinte": nom_fich,
         "nom": nom_fich,
         "biais": 0,
         "pct_vert": 50.0,
@@ -1171,6 +1181,52 @@ def mettre_a_jour_trade_virtuel(
   return {**tv, **aj}
 
 
+def synchroniser_calage_capture(
+    symbole: str,
+    info_capture: dict | None,
+    prix_yahoo: float,
+    df_snapshot: pd.DataFrame,
+) -> dict | None:
+  now_dt = maintenant_paris()
+  calage = st.session_state.get("calage_capture")
+  if calage is not None:
+    expire_ts = float(calage.get("expire_ts", 0.0))
+    if now_dt.timestamp() >= expire_ts:
+      st.session_state.calage_capture = None
+      calage = None
+
+  if info_capture is not None:
+    empreinte = info_capture.get("empreinte")
+    deja_actif = (
+        calage is not None
+        and calage.get("empreinte") == empreinte
+        and calage.get("symbole") == symbole
+    )
+    prix_cible = info_capture.get("prix_ocr")
+    if (
+        not deja_actif
+        and prix_cible is not None
+        and prix_yahoo > 0
+        and abs(prix_cible - prix_yahoo) / prix_yahoo < 0.15
+    ):
+      st.session_state.calage_capture = {
+          "empreinte": empreinte,
+          "symbole": symbole,
+          "nom": info_capture.get("nom", "capture"),
+          "prix_capture": float(prix_cible),
+          "offset": float(prix_cible - prix_yahoo),
+          "debut_str": now_dt.strftime("%H:%M:%S"),
+          "expire_ts": now_dt.timestamp() + DUREE_CALAGE_SECONDES,
+          "df_fige": df_snapshot.copy() if df_snapshot is not None else None,
+      }
+      calage = st.session_state.calage_capture
+
+  if calage is not None and calage.get("symbole") == symbole:
+    reste = max(0, int(round(float(calage["expire_ts"]) - now_dt.timestamp())))
+    return {**calage, "reste_sec": reste, "actif": reste > 0}
+  return None
+
+
 config_horizon = {
     "5m (scalp XTB)": {"periode": "5d", "intervalle": "5m", "mult_stop": 1.00},
     "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 1.05},
@@ -1219,7 +1275,7 @@ chiffres_choix = st.sidebar.selectbox(
 cfg_rapide = config_chiffres_rapides[chiffres_choix]
 
 captures_xtb = st.sidebar.file_uploader(
-    "Captures XTB (référence visuelle uniquement)",
+    "Captures XTB (calage 2 min puis retour Yahoo)",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key="captures_graph_xtb",
@@ -1258,17 +1314,30 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
-prix_ocr_trouve = (
-    capture_active.get("prix_ocr") if capture_active is not None else None
+df_graph_apercu = charger_donnees(
+    actif_cible,
+    cfg["periode"],
+    cfg["intervalle"],
+    min_lignes=20,
+    utiliser_tick_yf=True,
 )
-if prix_ocr_trouve and prix_brut_yahoo > 0:
-  ecart_ocr = float(prix_ocr_trouve - prix_brut_yahoo)
+calage_actif = synchroniser_calage_capture(
+    actif_cible, capture_active, prix_brut_yahoo, df_graph_apercu
+)
+if calage_actif is not None:
+  st.sidebar.success(
+      f"Calage XTB actif ({calage_actif['reste_sec']}s) : "
+      f"{formater_prix(calage_actif['prix_capture'])}"
+  )
+elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
+  ecart_ocr = float(capture_active["prix_ocr"] - prix_brut_yahoo)
   st.sidebar.caption(
-      f"OCR capture : {formater_prix(prix_ocr_trouve)} (écart"
-      f" {ecart_ocr:+.2f} vs Yahoo — non appliqué)"
+      f"OCR capture : {formater_prix(capture_active['prix_ocr'])} "
+      f"(écart {ecart_ocr:+.2f} vs Yahoo)"
   )
 
 if st.sidebar.button("🔄 Resynchroniser Yahoo"):
+  st.session_state.calage_capture = None
   st.session_state.nonce_fetch += 1
   for k in list(st.session_state.dernier_df_valide.keys()):
     if k.startswith(f"{actif_cible}|"):
@@ -1313,13 +1382,16 @@ if st.sidebar.button("🔍 Figer graphique"):
 
 
 def analyser_journee_1d(symbole: str, offset_repere: float = 0.0) -> dict:
-  _ = offset_repere
   df_1d = charger_donnees(
       symbole, "1y", "1d", min_lignes=25, utiliser_tick_yf=True
   )
   if df_1d is None or df_1d.empty:
     return {"biais_jour": None, "sens_txt": "N/A"}
-  smc_j = analyser_structure_smc(df_1d)
+  df_j = df_1d.copy()
+  if offset_repere != 0.0:
+    for col in ["Open", "High", "Low", "Close"]:
+      df_j[col] = df_j[col] + offset_repere
+  smc_j = analyser_structure_smc(df_j)
   b = smc_j["biais_structure"]
   return {
       "biais_jour": b,
@@ -1353,12 +1425,39 @@ def calculer_actif_auto(
   if df_calc is None or df_calc.empty:
     df_calc = df_graph
 
-  # Yahoo Finance reste toujours prioritaire, même avec une capture d'écran.
-  source_prix = "Yahoo Finance direct"
-  journee_info = analyser_journee_1d(symbole, 0.0)
+  prix_yahoo_courant = float(df_calc["Close"].iloc[-1])
+  calage = synchroniser_calage_capture(
+      symbole,
+      capture_active if symbole == actif_cible else None,
+      prix_yahoo_courant,
+      df_graph,
+  )
 
-  df_g = df_graph.copy()
+  photo_forcee = bool(calage and calage.get("actif"))
+  offset_calage = float(calage["offset"]) if photo_forcee else 0.0
+
+  if photo_forcee and calage.get("df_fige") is not None:
+    df_g = calage["df_fige"].copy()
+  else:
+    df_g = df_graph.copy()
   df_c = df_calc.copy()
+
+  if photo_forcee:
+    for col in ["Open", "High", "Low", "Close"]:
+      df_g[col] = df_g[col] + offset_calage
+      df_c[col] = df_c[col] + offset_calage
+    idx_last = df_g.index[-1]
+    prix_cale = float(calage["prix_capture"])
+    df_g.loc[idx_last, "Close"] = prix_cale
+    df_g.loc[idx_last, "High"] = max(float(df_g.loc[idx_last, "High"]), prix_cale)
+    df_g.loc[idx_last, "Low"] = min(float(df_g.loc[idx_last, "Low"]), prix_cale)
+
+  source_prix = (
+      f"Calage capture ({calage['reste_sec']}s restantes)"
+      if photo_forcee
+      else "Yahoo Finance direct"
+  )
+  journee_info = analyser_journee_1d(symbole, offset_calage)
 
   df_g["EMA_21"] = EMAIndicator(
       close=df_g["Close"], window=min(21, len(df_g))
@@ -1378,10 +1477,14 @@ def calculer_actif_auto(
       .average_true_range()
       .iloc[-1]
   )
-  prix_v = float(df_c["Close"].iloc[-1])
+  prix_v = float(calage["prix_capture"]) if photo_forcee else float(df_c["Close"].iloc[-1])
   prix_g = float(df_g["Close"].iloc[-1])
   cle_mem = f"{symbole}|{cfg['intervalle']}"
-  cle_plan = f"{symbole}|{cfg['intervalle']}|yahoo"
+  cle_plan = (
+      f"{symbole}|{cfg['intervalle']}|calage"
+      if photo_forcee
+      else f"{symbole}|{cfg['intervalle']}|yahoo"
+  )
   aj = obtenir_ajustement_auto(cle_mem)
   bt_info = executer_essais_historiques(cle_mem, df_g, cfg["mult_stop"])
   liq = calculer_liquidite_et_structure(
@@ -1461,7 +1564,8 @@ def calculer_actif_auto(
       "df": df_g,
       "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
-      "photo_appliquee": False,
+      "photo_appliquee": photo_forcee,
+      "reste_calage": int(calage["reste_sec"]) if photo_forcee else 0,
       "ut_photo": ut_photo or "auto",
       "source_prix": source_prix,
       "prix": prix_v,
@@ -1577,16 +1681,14 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
       "figure_nom": fig_nom_vis,
       "schema_valide": schema_valide,
       "afficher_sous_seuil": bool(afficher_schema_sous_seuil),
-      "ut_label": f"UT {cfg['intervalle']} / Yahoo prioritaire",
+      "ut_label": f"UT {cfg['intervalle']} / {cible_courante['source_prix']}",
       "entree": cible_courante["entree"],
       "stop": cible_courante["stop"],
       "tp1": cible_courante["tp1"],
       "tp2": cible_courante["tp2"],
       "tp3": cible_courante["tp3"],
   }
-  st.markdown(
-      "### 🖼️ Captures XTB annotées (Courbe Yahoo Finance prioritaire)"
-  )
+  st.markdown("### 🖼️ Captures XTB annotées")
   for f_img in captures_xtb:
     info_photo = analyser_capture_locale(
         f_img, plan_vis, prix_ref=cible_courante["prix"]
@@ -1595,7 +1697,7 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
       ut_txt = info_photo["ut_detectee"] or "UT non lue"
       st.image(
           info_photo["image_annotee"],
-          use_container_width=True,
+          width="stretch",
           caption=(
               f"{info_photo['nom']} — {ut_txt} — {info_photo['resume']} |"
               f" {act['action']} | Figure : {plan_vis['figure_nom']}"
@@ -1705,25 +1807,25 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   df_cible = df_full.tail(min(len(df_full), max(30, n_vis)))
 
   bz1, bz2, bz3, bz4 = st.columns(4)
-  if bz1.button("➖ Dézoomer", use_container_width=True):
+  if bz1.button("➖ Dézoomer", width="stretch"):
     st.session_state.nb_bougies_visibles = min(
         len(df_full), int(st.session_state.nb_bougies_visibles * 1.5)
     )
     st.session_state.zoom_reset_seq += 1
     st.rerun()
-  if bz2.button("➕ Zoomer", use_container_width=True):
+  if bz2.button("➕ Zoomer", width="stretch"):
     st.session_state.nb_bougies_visibles = max(
         40, int(st.session_state.nb_bougies_visibles * 0.7)
     )
     st.session_state.zoom_reset_seq += 1
     st.rerun()
-  if bz3.button("🔄 Tout voir", use_container_width=True):
+  if bz3.button("🔄 Tout voir", width="stretch"):
     st.session_state.nb_bougies_visibles = len(df_full)
     st.session_state.zoom_reset_seq += 1
     st.rerun()
   if bz4.button(
       "🔒 Figé" if st.session_state.zoom_pause_active else "🔓 Libre",
-      use_container_width=True,
+      width="stretch",
   ):
     st.session_state.zoom_pause_active = not st.session_state.zoom_pause_active
     st.session_state.zoom_reset_seq += 1
@@ -2054,7 +2156,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   )
   st.plotly_chart(
       fig,
-      use_container_width=True,
+      width="stretch",
       key=f"chart_{actif_cible}_{horizon_choix}",
       config={
           "scrollZoom": True,
@@ -2069,7 +2171,7 @@ def afficher_catalogue_figures() -> None:
       "📐 Figures enregistrées (fiches chartistes & chandeliers)", expanded=False
   ):
     st.dataframe(
-        pd.DataFrame(CATALOGUE_FIGURES), use_container_width=True, hide_index=True
+        pd.DataFrame(CATALOGUE_FIGURES), width="stretch", hide_index=True
     )
 
 
@@ -2078,7 +2180,7 @@ def afficher_journal_virtuel() -> None:
     if st.session_state.journal_virtuel:
       st.dataframe(
           pd.DataFrame(st.session_state.journal_virtuel),
-          use_container_width=True,
+          width="stretch",
           hide_index=True,
       )
     else:
