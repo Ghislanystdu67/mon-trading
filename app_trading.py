@@ -463,7 +463,6 @@ def _clamp_y(y: int, h: int, margin_top: int, margin_bot: int = 24) -> int:
 def annoter_capture_xtb(
     img: Image.Image,
     biais: int,
-    pct_vert: float,
     plan_visuel: dict | None = None,
 ) -> Image.Image:
   canvas = img.copy().convert("RGBA")
@@ -631,7 +630,7 @@ def annoter_capture_xtb(
         f" {formater_prix(plan_visuel['tp3'])}"
     )
   else:
-    ligne1 = f"{sens_txt} ({pct_vert:.0f}% bougies vertes)"
+    ligne1 = f"{sens_txt} (repère marché)"
     ligne2 = "Niveaux : ENTRÉE, SL, TP1, TP2, TP3"
 
   draw.text(
@@ -649,6 +648,7 @@ def analyser_capture_locale(
     plan_visuel: dict | None = None,
     prix_ref: float = 0.0,
 ) -> dict | None:
+  """Extrait l'UT et le prix OCR de la capture sans jamais voter sur le sens."""
   if fichier_img is None:
     return None
   nom_fich = getattr(fichier_img, "name", "")
@@ -658,47 +658,23 @@ def analyser_capture_locale(
     empreinte = hashlib.sha256(raw).hexdigest()[:16]
     fichier_img.seek(0)
     img = Image.open(fichier_img).convert("RGB")
-    w, h = img.size
-    zone = img.crop(
-        (int(w * 0.45), int(h * 0.10), int(w * 0.95), int(h * 0.85))
-    )
-    arr = np.asarray(zone, dtype=np.int16)
-    r, g, b = arr[:, :, 0], arr[:, :, 1], arr[:, :, 2]
-    px_verts = int(np.sum((g > r + 25) & (g > b + 20) & (g > 80)))
-    px_rouges = int(np.sum((r > g + 25) & (r > b + 20) & (r > 80)))
-    total = px_verts + px_rouges
-    if total < 50:
-      biais, pct_vert, resume = 0, 50.0, "Capture neutre"
-    else:
-      pct_vert = (px_verts / total) * 100.0
-      if pct_vert >= 56.0:
-        biais, resume = 1, f"Haussière ({pct_vert:.0f}%)"
-      elif pct_vert <= 44.0:
-        biais, resume = -1, f"Baissière ({100 - pct_vert:.0f}%)"
-      else:
-        biais, resume = 0, f"Équilibrée ({pct_vert:.0f}%)"
 
     texte_ocr = extraire_texte_ocr(img)
     ut_detectee = detecter_ut_depuis_texte(texte_ocr, nom_fich)
     prix_ocr_list = extraire_prix_candidats_ocr(texte_ocr, prix_ref)
     prix_ocr = prix_ocr_list[0] if prix_ocr_list else None
 
-    biais_visuel = (
-        -1
-        if (plan_visuel and plan_visuel.get("est_hausse") is False)
-        else (
-            1
-            if (plan_visuel and plan_visuel.get("est_hausse") is True)
-            else biais
-        )
-    )
-    img_annotee = annoter_capture_xtb(img, biais_visuel, pct_vert, plan_visuel)
+    if plan_visuel is not None:
+      biais_visuel = 1 if plan_visuel.get("est_hausse") is True else -1
+    else:
+      biais_visuel = 0
+
+    img_annotee = annoter_capture_xtb(img, biais_visuel, plan_visuel)
     return {
         "empreinte": empreinte,
         "nom": nom_fich,
-        "biais": biais,
-        "pct_vert": pct_vert,
-        "resume": resume,
+        "biais": biais_visuel,
+        "resume": "Repère OCR (sens dicté par le marché)",
         "ut_detectee": ut_detectee,
         "prix_ocr": prix_ocr,
         "image_annotee": img_annotee,
@@ -708,8 +684,7 @@ def analyser_capture_locale(
         "empreinte": nom_fich,
         "nom": nom_fich,
         "biais": 0,
-        "pct_vert": 50.0,
-        "resume": "Capture neutre",
+        "resume": "Repère OCR indisponible",
         "ut_detectee": None,
         "prix_ocr": None,
         "image_annotee": None,
@@ -1032,6 +1007,7 @@ def calculer_liquidite_et_structure(
       "schema_valide": schema_valide,
       "figure_txt": figure_match["texte"],
       "sens_brut": sens_brut,
+      "pente_courte": pente_3,
       "retournement_rapide": abs(score_h - score_b) >= 2,
       "structure_txt": f"{smc['structure_label']} | {figure_match['texte']}",
       "haut_recent": float(np.max(highs[-3:])),
@@ -1381,17 +1357,14 @@ if st.sidebar.button("🔍 Figer graphique"):
   st.rerun()
 
 
-def analyser_journee_1d(symbole: str, offset_repere: float = 0.0) -> dict:
+def analyser_journee_1d(symbole: str) -> dict:
+  """Analyse la tendance 1j sur le flux Yahoo réel (sans offset OCR)."""
   df_1d = charger_donnees(
       symbole, "1y", "1d", min_lignes=25, utiliser_tick_yf=True
   )
   if df_1d is None or df_1d.empty:
     return {"biais_jour": None, "sens_txt": "N/A"}
-  df_j = df_1d.copy()
-  if offset_repere != 0.0:
-    for col in ["Open", "High", "Low", "Close"]:
-      df_j[col] = df_j[col] + offset_repere
-  smc_j = analyser_structure_smc(df_j)
+  smc_j = analyser_structure_smc(df_1d)
   b = smc_j["biais_structure"]
   return {
       "biais_jour": b,
@@ -1425,14 +1398,46 @@ def calculer_actif_auto(
   if df_calc is None or df_calc.empty:
     df_calc = df_graph
 
-  prix_yahoo_courant = float(df_calc["Close"].iloc[-1])
+  # Base réelle (Yahoo Finance) pour décider du sens maître
+  df_base_g = df_graph.copy()
+  df_base_c = df_calc.copy()
+  prix_yahoo_courant = float(df_base_c["Close"].iloc[-1])
+  atr_base = float(
+      AverageTrueRange(
+          high=df_base_g["High"],
+          low=df_base_g["Low"],
+          close=df_base_g["Close"],
+          window=min(14, len(df_base_g)),
+      )
+      .average_true_range()
+      .iloc[-1]
+  )
+  liq_base = calculer_liquidite_et_structure(
+      df_base_g,
+      float(df_base_g["Close"].iloc[-1]),
+      atr_base,
+      seuil_schema_pct=seuil_schema_pct,
+  )
+  journee_info = analyser_journee_1d(symbole)
+
+  hausse_b, bougies_val, trois_val = evaluer_3_bougies_persistant(
+      df_base_g, liq_base["sens_brut"], simuler_3_3
+  )
+  trois_validees = bool(trois_val)
+  biais_j = journee_info["biais_jour"]
+  aligne_journee = True if biais_j is None else (bool(biais_j) == bool(hausse_b))
+  if mode_journee.startswith("Option A") and biais_j is not None:
+    if not aligne_journee and not liq_base["retournement_rapide"] and not trois_validees:
+      hausse_b = bool(biais_j)
+      aligne_journee = True
+
+  # Calage temporaire de 2 min sur la capture (prix + affichage, sans inverser le sens)
   calage = synchroniser_calage_capture(
       symbole,
       capture_active if symbole == actif_cible else None,
       prix_yahoo_courant,
       df_graph,
   )
-
   photo_forcee = bool(calage and calage.get("actif"))
   offset_calage = float(calage["offset"]) if photo_forcee else 0.0
 
@@ -1452,12 +1457,21 @@ def calculer_actif_auto(
     df_g.loc[idx_last, "High"] = max(float(df_g.loc[idx_last, "High"]), prix_cale)
     df_g.loc[idx_last, "Low"] = min(float(df_g.loc[idx_last, "Low"]), prix_cale)
 
+  # Garde-fou : détecte si le calage contredit la pente récente du marché réel
+  pente_reelle = float(liq_base.get("pente_courte", 0.0))
+  calage_contradictoire = bool(
+      photo_forcee
+      and (
+          (hausse_b and pente_reelle < 0 and offset_calage < 0)
+          or (not hausse_b and pente_reelle > 0 and offset_calage > 0)
+      )
+  )
+
   source_prix = (
       f"Calage capture ({calage['reste_sec']}s restantes)"
       if photo_forcee
       else "Yahoo Finance direct"
   )
-  journee_info = analyser_journee_1d(symbole, offset_calage)
 
   df_g["EMA_21"] = EMAIndicator(
       close=df_g["Close"], window=min(21, len(df_g))
@@ -1477,7 +1491,11 @@ def calculer_actif_auto(
       .average_true_range()
       .iloc[-1]
   )
-  prix_v = float(calage["prix_capture"]) if photo_forcee else float(df_c["Close"].iloc[-1])
+  prix_v = (
+      float(calage["prix_capture"])
+      if photo_forcee
+      else float(df_c["Close"].iloc[-1])
+  )
   prix_g = float(df_g["Close"].iloc[-1])
   cle_mem = f"{symbole}|{cfg['intervalle']}"
   cle_plan = (
@@ -1490,21 +1508,17 @@ def calculer_actif_auto(
   liq = calculer_liquidite_et_structure(
       df_g, prix_g, atr_g, seuil_schema_pct=seuil_schema_pct
   )
+  # Conserve la figure/structure de référence du flux réel quand calé
+  if photo_forcee:
+    liq["figure_match"] = liq_base["figure_match"]
+    liq["schema_valide"] = liq_base["schema_valide"]
+    liq["figure_txt"] = liq_base["figure_txt"]
+    liq["structure_label"] = liq_base["structure_label"]
+    liq["structure_txt"] = liq_base["structure_txt"]
 
-  hausse_b, bougies_val, trois_val = evaluer_3_bougies_persistant(
-      df_g, liq["sens_brut"], simuler_3_3
-  )
   ut_photo = (
       capture_active.get("ut_detectee") if capture_active is not None else None
   )
-
-  trois_validees = bool(trois_val)
-  biais_j = journee_info["biais_jour"]
-  aligne_journee = True if biais_j is None else (bool(biais_j) == bool(hausse_b))
-  if mode_journee.startswith("Option A") and biais_j is not None:
-    if not aligne_journee and not liq["retournement_rapide"] and not trois_validees:
-      hausse_b = bool(biais_j)
-      aligne_journee = True
 
   dist_s = max(
       atr_g * max(0.5, cfg["mult_stop"] + float(aj["mult_stop_bonus"])),
@@ -1556,7 +1570,9 @@ def calculer_actif_auto(
       float(df_c["Low"].iloc[-3:].min()),
   )
   signal_confirme = bool(
-      signal_valide_prix and (trois_validees or liq["retournement_rapide"])
+      signal_valide_prix
+      and not calage_contradictoire
+      and (trois_validees or liq_base["retournement_rapide"])
   )
   risque_v = reservoir * (risque_pct / 100.0)
   risque_u = max(abs(entree_v - stop_v), 1e-9)
@@ -1565,10 +1581,12 @@ def calculer_actif_auto(
       "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
       "photo_appliquee": photo_forcee,
+      "calage_contradictoire": calage_contradictoire,
       "reste_calage": int(calage["reste_sec"]) if photo_forcee else 0,
       "ut_photo": ut_photo or "auto",
       "source_prix": source_prix,
       "prix": prix_v,
+      "prix_yahoo": prix_yahoo_courant,
       "entree": entree_v,
       "tp1": tp1_v,
       "tp2": tp2_v,
@@ -1596,7 +1614,11 @@ def calculer_actif_auto(
           "verdict_timing": (
               "BON MOMENT D'ENTRÉE"
               if (signal_confirme and not inv_touchee and not tp1_atteint)
-              else "ATTENDRE (SL/SENS INCOHÉRENT)"
+              else (
+                  "ATTENDRE (CALAGE VS MARCHÉ)"
+                  if calage_contradictoire
+                  else "ATTENDRE (SL/SENS INCOHÉRENT)"
+              )
           ),
       },
       "bt_info": bt_info,
@@ -1699,8 +1721,8 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
           info_photo["image_annotee"],
           width="stretch",
           caption=(
-              f"{info_photo['nom']} — {ut_txt} — {info_photo['resume']} |"
-              f" {act['action']} | Figure : {plan_vis['figure_nom']}"
+              f"{info_photo['nom']} — {ut_txt} — {act['action']} | Figure :"
+              f" {plan_vis['figure_nom']}"
           ),
       )
 
@@ -1726,6 +1748,12 @@ def afficher_chiffres_live() -> dict:
       f"### 📊 {p_actif['nom']} ({actif_cible}) — {formater_prix(prix_act)}"
       f" *({cible_courante['source_prix']})* | Bougie : {derniere_bougie}"
   )
+  if cible_courante.get("calage_contradictoire"):
+    st.warning(
+        f"Garde-fou : le calage XTB ({formater_prix(prix_act)}) contredit la"
+        f" pente récente Yahoo ({formater_prix(cible_courante['prix_yahoo'])})."
+        f" Le sens reste dicté par le marché réel."
+    )
   if not marche_info["ouvert"] and bloquer_si_ferme:
     st.markdown(
         f'<div class="box-closed">⛔ {marche_info["label"]}</div>',
@@ -1785,7 +1813,7 @@ def afficher_chiffres_live() -> dict:
   )
 
   m1, m2, m3, m4 = st.columns(4)
-  m1.metric("Prix direct", formater_prix(prix_act))
+  m1.metric("Prix affiché", formater_prix(prix_act))
   m2.metric(
       "TP1",
       formater_prix(cible_courante["tp1"]),
