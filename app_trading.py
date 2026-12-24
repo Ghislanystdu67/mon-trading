@@ -87,7 +87,6 @@ except ModuleNotFoundError:
 PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
 
-# Catalogue issu de tes fiches (chandeliers + figures de retournement/continuation)
 CATALOGUE_FIGURES = [
     {"nom": "Double Top", "sens": -1, "famille": "Rejet haut"},
     {"nom": "Triple Top", "sens": -1, "famille": "Rejet haut"},
@@ -282,7 +281,7 @@ def recuperer_dernier_tick_rapide(symbole: str) -> float | None:
   return None
 
 
-@st.cache_data(ttl=5)
+@st.cache_data(ttl=3)
 def charger_donnees_brutes(
     symbole: str, periode: str, intervalle: str, nonce: int = 0
 ) -> pd.DataFrame:
@@ -311,7 +310,7 @@ def charger_donnees_brutes(
   else:
     idx = idx.tz_convert("Europe/Paris")
   df_tmp.index = idx.tz_localize(None)
-  return df_tmp
+  return df_tmp.sort_index()
 
 
 def charger_donnees(
@@ -330,7 +329,8 @@ def charger_donnees(
       tick_rapide = recuperer_dernier_tick_rapide(symbole)
       if tick_rapide is not None and tick_rapide > 0:
         dernier_close = float(df_out["Close"].iloc[-1])
-        if abs(tick_rapide - dernier_close) / max(dernier_close, 1e-9) < 0.05:
+        # Garde-fou anti-saut : ignore un tick aberrant > 1.5% d'écart
+        if abs(tick_rapide - dernier_close) / max(dernier_close, 1e-9) < 0.015:
           idx_last = df_out.index[-1]
           df_out.loc[idx_last, "Close"] = tick_rapide
           df_out.loc[idx_last, "High"] = max(
@@ -392,8 +392,8 @@ def extraire_prix_candidats_ocr(texte: str, prix_ref: float) -> list[float]:
     except Exception:
       pass
   if prix_ref > 0:
-    proches = [v for v in vals if 0.5 * prix_ref <= v <= 1.5 * prix_ref]
-    return proches if proches else vals
+    proches = [v for v in vals if 0.95 * prix_ref <= v <= 1.05 * prix_ref]
+    return proches if proches else []
   return vals
 
 
@@ -455,7 +455,6 @@ def annoter_capture_xtb(
       width=2,
   )
 
-  # Ordre strictement cohérent avec le sens (SELL descend vers TP3, BUY monte vers TP3)
   if biais == -1:
     y_sl = _clamp_y(int(h * 0.24), h, y_zone_top + 10)
     y_entry = _clamp_y(int(h * 0.42), h, y_zone_top + 10)
@@ -617,7 +616,6 @@ def analyser_capture_locale(
 
 
 def detecter_figure_chartiste(df: pd.DataFrame) -> dict:
-  """Compare les bougies réelles aux figures enregistrées dans CATALOGUE_FIGURES."""
   if df is None or len(df) < 25:
     return {
         "nom": "Structure libre",
@@ -634,26 +632,31 @@ def detecter_figure_chartiste(df: pd.DataFrame) -> dict:
 
   h1, h2 = float(np.max(h[:18])), float(np.max(h[18:]))
   l1, l2 = float(np.min(l[:18])), float(np.min(l[18:]))
-  verts_recents = int(np.sum(c[-5:] >= o[-5:]))
-  pente = float(c[-1] - c[0])
+  verts_recents = int(np.sum(c[-4:] >= o[-4:]))
+  rouges_recents = int(np.sum(c[-4:] <= o[-4:]))
+  pente_courte = float(c[-1] - c[-6]) if len(c) >= 6 else float(c[-1] - c[0])
 
-  if abs(h1 - h2) / amp < 0.08 and c[-1] < (l1 + l2) * 0.52:
+  if rouges_recents >= 3 and pente_courte < 0:
+    nom, sens, score = "Double Top", -1, 82
+  elif verts_recents >= 3 and pente_courte > 0:
+    nom, sens, score = "Bullish Three Line Strike", 1, 80
+  elif abs(h1 - h2) / amp < 0.08 and c[-1] < (l1 + l2) * 0.52:
     nom, sens, score = "Double Top", -1, 84
   elif abs(l1 - l2) / amp < 0.08 and c[-1] > (h1 + h2) * 0.48:
     nom, sens, score = "Double Bottom", 1, 84
   elif (h2 < h1 - amp * 0.04) and (l2 > l1 + amp * 0.04):
     nom, sens, score = (
-        ("Rising Wedge", -1, 76) if pente > 0 else ("Falling Wedge", 1, 76)
+        ("Rising Wedge", -1, 76)
+        if pente_courte > 0
+        else ("Falling Wedge", 1, 76)
     )
   elif (h2 > h1 + amp * 0.06) and (l2 < l1 - amp * 0.06):
     nom, sens, score = "Broadening Top", -1, 74
-  elif verts_recents >= 4 and pente > 0:
-    nom, sens, score = "Bullish Three Line Strike", 1, 79
-  elif verts_recents <= 1 and pente < 0:
-    nom, sens, score = "Double Top", -1, 75
   else:
     nom, sens, score = (
-        ("Bullish On-Neck", 1, 65) if pente >= 0 else ("Head & Shoulders", -1, 65)
+        ("Bullish On-Neck", 1, 65)
+        if pente_courte >= 0
+        else ("Head & Shoulders", -1, 65)
     )
   return {"nom": nom, "sens": sens, "score": score, "texte": f"{nom} ({score}%)"}
 
@@ -947,12 +950,12 @@ def calculer_entree_et_tp1_bougie(
   amp = max(h_act - l_act, atr_g * 0.25)
   if hausse_b:
     entree = max(
-        0.0001, min(float(opens[-1]), h_act - amp * 0.35, l_act) + spread_val
+        0.0001, min(prix_v, float(opens[-1]), h_act - amp * 0.35) + spread_val
     )
     cibles = [x for x in liq["bsl"] if x > entree + atr_g * 0.25]
     tp1 = min(cibles) if cibles else entree + max(atr_g * 0.65, prix_v * 0.0022)
     return entree, tp1
-  entree = max(0.0001, max(float(opens[-1]), l_act + amp * 0.35, h_act))
+  entree = max(0.0001, max(prix_v, float(opens[-1]), l_act + amp * 0.35))
   cibles = [x for x in liq["ssl"] if x < entree - atr_g * 0.25]
   tp1 = (
       max(0.0001, max(cibles))
@@ -1109,14 +1112,14 @@ captures_xtb = st.sidebar.file_uploader(
     key="captures_graph_xtb",
 )
 aligner_photo = st.sidebar.checkbox(
-    "Aligner le sens sur la capture XTB", value=True
+    "Aligner le sens sur la capture XTB", value=False
 )
 auto_ut_photo = st.sidebar.checkbox(
     "Détecter l'UT de la capture (M5/H1/1D)", value=True
 )
 alignement_ponctuel_auto = st.sidebar.checkbox(
     "S'aligner sur capture puis suivre Yahoo",
-    value=True,
+    value=False,
 )
 
 df_rapide_apercu = charger_donnees(
@@ -1163,10 +1166,10 @@ if (
     and prix_brut_yahoo > 0
     and st.session_state.captures_alignees_sig.get(actif_cible) != sig_captures
 ):
-  st.session_state.ecarts_reperes[actif_cible] = float(
-      prix_ocr_trouve - prix_brut_yahoo
-  )
-  st.session_state.captures_alignees_sig[actif_cible] = sig_captures
+  delta_ocr = float(prix_ocr_trouve - prix_brut_yahoo)
+  if abs(delta_ocr) / max(prix_brut_yahoo, 1e-9) < 0.02:
+    st.session_state.ecarts_reperes[actif_cible] = delta_ocr
+    st.session_state.captures_alignees_sig[actif_cible] = sig_captures
 
 ecart_actuel = float(st.session_state.ecarts_reperes.get(actif_cible, 0.0))
 prix_aligne_init = float(
@@ -1329,16 +1332,22 @@ def calculer_actif_auto(
   ut_photo = (
       capture_active.get("ut_detectee") if capture_active is not None else None
   )
+  pente_reelle = (
+      float(df_g["Close"].iloc[-1] - df_g["Close"].iloc[-5])
+      if len(df_g) >= 5
+      else 0.0
+  )
+  # Ne force pas le sens de la capture si la pente récente va dans le sens opposé
   if (
       symbole == actif_cible
       and aligner_photo
       and capture_active is not None
       and capture_active["biais"] != 0
   ):
-    if cfg["intervalle"] in ("5m", "15m") or ut_photo in (
-        None,
-        cfg["intervalle"],
-    ):
+    sens_photo_ok = (capture_active["biais"] == 1 and pente_reelle >= 0) or (
+        capture_active["biais"] == -1 and pente_reelle <= 0
+    )
+    if sens_photo_ok:
       hausse_b = capture_active["biais"] == 1
       photo_appliquee = True
 
@@ -1361,6 +1370,9 @@ def calculer_actif_auto(
   tp2_v = tp1_v + pas if hausse_b else max(0.0001, tp1_v - pas)
   tp3_v = tp2_v + pas if hausse_b else max(0.0001, tp2_v - pas)
   stop_v = max(0.0001, entree_v - dist_s) if hausse_b else entree_v + dist_s
+
+  # Garde-fou anti-faux signal : interdit un BUY si le SL est au-dessus du prix actuel
+  signal_valide_prix = (stop_v < prix_v) if hausse_b else (stop_v > prix_v)
   direction_txt = (
       "SCÉNARIO BUY → ACHETER" if hausse_b else "SCÉNARIO SELL → VENDRE"
   )
@@ -1399,7 +1411,9 @@ def calculer_actif_auto(
       float(df_c["High"].iloc[-3:].max()),
       float(df_c["Low"].iloc[-3:].min()),
   )
-  signal_confirme = bool(trois_validees or liq["retournement_rapide"])
+  signal_confirme = bool(
+      signal_valide_prix and (trois_validees or liq["retournement_rapide"])
+  )
   risque_v = reservoir * (risque_pct / 100.0)
   risque_u = max(abs(entree_v - stop_v), 1e-9)
   return {
@@ -1422,6 +1436,7 @@ def calculer_actif_auto(
       "est_hausse": hausse_b,
       "direction": direction_txt,
       "signal_confirme": signal_confirme,
+      "signal_valide_prix": signal_valide_prix,
       "invalidation_touchee": inv_touchee,
       "tp1_atteint": tp1_atteint,
       "tp3_franchi": tp3_franchi,
@@ -1436,7 +1451,7 @@ def calculer_actif_auto(
           "verdict_timing": (
               "BON MOMENT D'ENTRÉE"
               if (signal_confirme and not inv_touchee and not tp1_atteint)
-              else "ATTENDRE CONFIRMATION / REPLI"
+              else "ATTENDRE (SL/SENS INCOHÉRENT)"
           ),
       },
       "bt_info": bt_info,
@@ -1548,10 +1563,11 @@ def afficher_chiffres_live() -> dict:
   sv = cible_courante["suivi_virtuel"]
   bt_info = cible_courante["bt_info"]
   t_info = cible_courante["timing_info"]
+  derniere_bougie = str(cible_courante["df"].index[-1])
 
   st.markdown(
       f"### 📊 {p_actif['nom']} ({actif_cible}) — {formater_prix(prix_act)}"
-      f" *({cible_courante['source_prix']})* | 🕒 {heure_paris_maintenant()}"
+      f" *({cible_courante['source_prix']})* | Bougie : {derniere_bougie}"
   )
   if not marche_info["ouvert"] and bloquer_si_ferme:
     st.markdown(
@@ -1674,7 +1690,6 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   bt_info = cible_courante.get("bt_info", {})
   act = evaluer_action_graphique(cible_courante)
 
-  # Bandeau HTML complet (jamais tronqué contrairement à subplot_titles)
   st.markdown(
       f'<div class="box-chart-hdr"><b>{actif_cible} ({cfg["intervalle"]})</b>'
       f' • <span style="color:{act["couleur"]};font-weight:700;">{act["action"]}</span>'
