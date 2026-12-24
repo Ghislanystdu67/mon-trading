@@ -88,26 +88,26 @@ PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
 
 CATALOGUE_FIGURES = [
-    {"nom": "Double Top", "sens": -1, "famille": "Rejet haut"},
-    {"nom": "Triple Top", "sens": -1, "famille": "Rejet haut"},
-    {"nom": "Head & Shoulders", "sens": -1, "famille": "Rejet haut"},
-    {"nom": "Rising Wedge", "sens": -1, "famille": "Biseau"},
-    {"nom": "Broadening Top", "sens": -1, "famille": "Élargissement"},
-    {"nom": "Double Bottom", "sens": 1, "famille": "Rebond bas"},
-    {"nom": "Triple Bottom", "sens": 1, "famille": "Rebond bas"},
-    {"nom": "Inverse H&S", "sens": 1, "famille": "Rebond bas"},
-    {"nom": "Rounding Bottom", "sens": 1, "famille": "Arrondi"},
-    {"nom": "Falling Wedge", "sens": 1, "famille": "Biseau"},
-    {"nom": "Bullish On-Neck", "sens": 1, "famille": "Continuation"},
-    {"nom": "Upside Tasuki Gap", "sens": 1, "famille": "Continuation"},
-    {"nom": "Bullish Mat Hold", "sens": 1, "famille": "Continuation"},
-    {"nom": "Bullish Three Line Strike", "sens": 1, "famille": "Continuation"},
-    {"nom": "Three Rising Method", "sens": 1, "famille": "Continuation"},
-    {"nom": "Rising Window", "sens": 1, "famille": "Continuation"},
+    {"nom": "Double sommet", "sens": -1, "famille": "Rejet haut"},
+    {"nom": "Triple sommet", "sens": -1, "famille": "Rejet haut"},
+    {"nom": "Épaule-Tête-Épaule", "sens": -1, "famille": "Rejet haut"},
+    {"nom": "Biseau ascendant", "sens": -1, "famille": "Biseau"},
+    {"nom": "Élargissement haut", "sens": -1, "famille": "Élargissement"},
+    {"nom": "Double creux", "sens": 1, "famille": "Rebond bas"},
+    {"nom": "Triple creux", "sens": 1, "famille": "Rebond bas"},
+    {"nom": "Épaule-Tête-Épaule inversée", "sens": 1, "famille": "Rebond bas"},
+    {"nom": "Creux arrondi", "sens": 1, "famille": "Arrondi"},
+    {"nom": "Biseau descendant", "sens": 1, "famille": "Biseau"},
+    {"nom": "Frappe sur la nuque haussière", "sens": 1, "famille": "Continuation"},
+    {"nom": "Écart Tasuki haussier", "sens": 1, "famille": "Continuation"},
+    {"nom": "Maintien haussier (Mat Hold)", "sens": 1, "famille": "Continuation"},
+    {"nom": "Trois lignes haussières", "sens": 1, "famille": "Continuation"},
+    {"nom": "Méthode des 3 hausses", "sens": 1, "famille": "Continuation"},
+    {"nom": "Fenêtre haussière", "sens": 1, "famille": "Continuation"},
 ]
 
 st.set_page_config(
-    page_title="Trading Live H24 — BTC, Or & Pétrole",
+    page_title="Trading Direct H24 — BTC, Or & Pétrole",
     page_icon="📊",
     layout="wide",
 )
@@ -329,7 +329,6 @@ def charger_donnees(
       tick_rapide = recuperer_dernier_tick_rapide(symbole)
       if tick_rapide is not None and tick_rapide > 0:
         dernier_close = float(df_out["Close"].iloc[-1])
-        # Garde-fou anti-saut : ignore un tick aberrant > 1.5% d'écart
         if abs(tick_rapide - dernier_close) / max(dernier_close, 1e-9) < 0.015:
           idx_last = df_out.index[-1]
           df_out.loc[idx_last, "Close"] = tick_rapide
@@ -397,6 +396,51 @@ def extraire_prix_candidats_ocr(texte: str, prix_ref: float) -> list[float]:
   return vals
 
 
+def profil_schema_normalise(nom_figure: str) -> np.ndarray:
+  x = np.linspace(0.0, 1.0, 36)
+  if nom_figure == "Double sommet":
+    return np.interp(
+        x, [0.0, 0.25, 0.45, 0.72, 1.0], [0.3, 0.95, 0.55, 0.93, 0.15]
+    )
+  if nom_figure == "Triple sommet":
+    return np.interp(
+        x,
+        [0.0, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0],
+        [0.25, 0.92, 0.58, 0.95, 0.58, 0.90, 0.15],
+    )
+  if nom_figure == "Épaule-Tête-Épaule":
+    return np.interp(
+        x,
+        [0.0, 0.2, 0.35, 0.55, 0.72, 0.85, 1.0],
+        [0.2, 0.72, 0.45, 1.0, 0.45, 0.70, 0.1],
+    )
+  if nom_figure == "Biseau ascendant":
+    return np.interp(x, [0.0, 0.35, 0.7, 1.0], [0.25, 0.78, 0.92, 0.35])
+  if nom_figure == "Élargissement haut":
+    return np.interp(
+        x, [0.0, 0.25, 0.5, 0.75, 1.0], [0.45, 0.72, 0.35, 0.95, 0.15]
+    )
+  if nom_figure == "Double creux":
+    return np.interp(x, [0.0, 0.25, 0.48, 0.75, 1.0], [0.75, 0.1, 0.55, 0.12, 0.9])
+  if nom_figure == "Triple creux":
+    return np.interp(
+        x,
+        [0.0, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0],
+        [0.75, 0.12, 0.48, 0.08, 0.48, 0.14, 0.9],
+    )
+  if nom_figure == "Épaule-Tête-Épaule inversée":
+    return np.interp(
+        x,
+        [0.0, 0.2, 0.35, 0.55, 0.72, 0.85, 1.0],
+        [0.8, 0.32, 0.55, 0.05, 0.55, 0.34, 0.92],
+    )
+  if nom_figure == "Creux arrondi":
+    return 0.15 + 0.75 * ((x - 0.5) ** 2) * 4.0
+  if nom_figure == "Biseau descendant":
+    return np.interp(x, [0.0, 0.35, 0.7, 1.0], [0.85, 0.32, 0.18, 0.88])
+  return np.interp(x, [0.0, 0.4, 0.65, 1.0], [0.15, 0.68, 0.52, 0.95])
+
+
 def _dessiner_fleche(
     draw, x0: int, y0: int, x1: int, y1: int, color: tuple, width: int = 5
 ) -> None:
@@ -424,20 +468,26 @@ def annoter_capture_xtb(
   overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
   draw = ImageDraw.Draw(overlay)
 
+  verdict_fr = (
+      plan_visuel.get("verdict_fr")
+      if plan_visuel and plan_visuel.get("verdict_fr")
+      else (
+          "ACHETER" if biais == 1 else ("VENDRE" if biais == -1 else "ATTENDRE")
+      )
+  )
+
   if biais == 1:
     col_main = (16, 185, 129, 240)
     col_zone = (16, 185, 129, 42)
-    sens_txt = "BUY (HAUSSE)"
   elif biais == -1:
     col_main = (239, 68, 68, 240)
     col_zone = (239, 68, 68, 42)
-    sens_txt = "SELL (BAISSE)"
   else:
     col_main = (245, 158, 11, 240)
     col_zone = (245, 158, 11, 38)
-    sens_txt = "RANGE / ATTENTE"
+  sens_txt = f"VERDICT : {verdict_fr}"
 
-  box_h = max(48, min(78, int(h * 0.11)))
+  box_h = max(56, min(88, int(h * 0.12)))
   y_top_band = 8
   y_bot_band = y_top_band + box_h
 
@@ -507,6 +557,38 @@ def annoter_capture_xtb(
     )
     draw.text((tag_x0 + 5, tag_y0 + 2), txt_lvl[:26], fill=col_lvl, font=font)
 
+  fig_nom = (
+      plan_visuel.get("figure_nom")
+      if plan_visuel and plan_visuel.get("figure_nom")
+      else "Structure libre"
+  )
+  schema_valide = bool(plan_visuel.get("schema_valide", False)) if plan_visuel else False
+  if schema_valide and fig_nom != "Structure libre":
+    prof = profil_schema_normalise(fig_nom)
+    gx0, gx1 = x_start + 12, min(x_right - 12, x_start + 190)
+    gy0, gy1 = y_zone_top + 10, min(y_zone_bot - 10, y_zone_top + 78)
+    if gx1 - gx0 > 30 and gy1 - gy0 > 20:
+      draw.rectangle(
+          [gx0 - 4, gy0 - 14, gx1 + 4, gy1 + 4],
+          fill=(11, 15, 23, 210),
+          outline=(250, 204, 21, 220),
+          width=1,
+      )
+      draw.text(
+          (gx0, gy0 - 12),
+          f"Schéma: {fig_nom[:22]}",
+          fill=(250, 204, 21, 255),
+          font=font,
+      )
+      pts = [
+          (
+              gx0 + int((k / max(1, len(prof) - 1)) * (gx1 - gx0)),
+              gy1 - int(val_p * (gy1 - gy0)),
+          )
+          for k, val_p in enumerate(prof)
+      ]
+      draw.line(pts, fill=(250, 204, 21, 255), width=2)
+
   x_mid = int((x_start + x_end) * 0.5)
   y_mid = int((y_entry + y_tp3) * 0.5)
   arrow_w = max(3, min(6, int(min(w, h) * 0.005)))
@@ -515,16 +597,15 @@ def annoter_capture_xtb(
 
   draw.rectangle(
       [10, y_top_band, w - 10, y_bot_band],
-      fill=(11, 15, 23, 232),
+      fill=(11, 15, 23, 235),
       outline=col_main,
       width=2,
   )
 
   if plan_visuel:
     ut_txt = plan_visuel.get("ut_label", "")
-    fig_txt = plan_visuel.get("figure_nom", "")
     ligne1 = (
-        f"{sens_txt} [{ut_txt}] | {fig_txt} | Prix"
+        f"{sens_txt} [{ut_txt}] | Figure: {fig_nom} | Prix"
         f" {formater_prix(plan_visuel['prix'])} | Entrée"
         f" {formater_prix(plan_visuel['entree'])} | SL"
         f" {formater_prix(plan_visuel['stop'])}"
@@ -539,10 +620,10 @@ def annoter_capture_xtb(
     ligne2 = "Niveaux : ENTRÉE, SL, TP1, TP2, TP3"
 
   draw.text(
-      (20, y_top_band + 8), ligne1[:115], fill=(241, 245, 249, 255), font=font
+      (20, y_top_band + 8), ligne1[:118], fill=(241, 245, 249, 255), font=font
   )
   draw.text(
-      (20, y_top_band + 26), ligne2[:115], fill=(148, 163, 184, 255), font=font
+      (20, y_top_band + 28), ligne2[:118], fill=(148, 163, 184, 255), font=font
   )
 
   return Image.alpha_composite(canvas, overlay).convert("RGB")
@@ -615,12 +696,13 @@ def analyser_capture_locale(
     }
 
 
-def detecter_figure_chartiste(df: pd.DataFrame) -> dict:
+def detecter_figure_chartiste(df: pd.DataFrame, seuil_pct: int = 75) -> dict:
   if df is None or len(df) < 25:
     return {
         "nom": "Structure libre",
         "sens": 0,
         "score": 50,
+        "valide": False,
         "texte": "Structure libre (50%)",
     }
   fen = df.tail(36)
@@ -637,28 +719,44 @@ def detecter_figure_chartiste(df: pd.DataFrame) -> dict:
   pente_courte = float(c[-1] - c[-6]) if len(c) >= 6 else float(c[-1] - c[0])
 
   if rouges_recents >= 3 and pente_courte < 0:
-    nom, sens, score = "Double Top", -1, 82
+    nom, sens, score = "Double sommet", -1, 82
   elif verts_recents >= 3 and pente_courte > 0:
-    nom, sens, score = "Bullish Three Line Strike", 1, 80
+    nom, sens, score = "Trois lignes haussières", 1, 80
   elif abs(h1 - h2) / amp < 0.08 and c[-1] < (l1 + l2) * 0.52:
-    nom, sens, score = "Double Top", -1, 84
+    nom, sens, score = "Double sommet", -1, 84
   elif abs(l1 - l2) / amp < 0.08 and c[-1] > (h1 + h2) * 0.48:
-    nom, sens, score = "Double Bottom", 1, 84
+    nom, sens, score = "Double creux", 1, 84
   elif (h2 < h1 - amp * 0.04) and (l2 > l1 + amp * 0.04):
     nom, sens, score = (
-        ("Rising Wedge", -1, 76)
+        ("Biseau ascendant", -1, 76)
         if pente_courte > 0
-        else ("Falling Wedge", 1, 76)
+        else ("Biseau descendant", 1, 76)
     )
   elif (h2 > h1 + amp * 0.06) and (l2 < l1 - amp * 0.06):
-    nom, sens, score = "Broadening Top", -1, 74
+    nom, sens, score = "Élargissement haut", -1, 74
   else:
     nom, sens, score = (
-        ("Bullish On-Neck", 1, 65)
+        ("Frappe sur la nuque haussière", 1, 65)
         if pente_courte >= 0
-        else ("Head & Shoulders", -1, 65)
+        else ("Épaule-Tête-Épaule", -1, 65)
     )
-  return {"nom": nom, "sens": sens, "score": score, "texte": f"{nom} ({score}%)"}
+
+  if score < int(seuil_pct):
+    return {
+        "nom": "Structure libre",
+        "sens": 0,
+        "score": score,
+        "valide": False,
+        "texte": f"Structure libre ({score}% < {seuil_pct}%)",
+    }
+
+  return {
+      "nom": nom,
+      "sens": sens,
+      "score": score,
+      "valide": True,
+      "texte": f"{nom} ({score}%)",
+  }
 
 
 def obtenir_ajustement_auto(cle_mem: str) -> dict:
@@ -812,16 +910,16 @@ def analyser_structure_smc(df: pd.DataFrame) -> dict:
       for i in range(max(1, n - 50), n - 1)
       if lows[i] <= lows[i - 1] and lows[i] <= lows[i + 1]
   ]
-  structure_label = "Range (EQH / EQL)"
+  structure_label = "Range (sommets/creux égaux)"
   biais_structure = None
   if len(pics_idx) >= 2 and len(creux_idx) >= 2:
     h_prev, h_last = float(highs[pics_idx[-2]]), float(highs[pics_idx[-1]])
     l_prev, l_last = float(lows[creux_idx[-2]]), float(lows[creux_idx[-1]])
     if h_last > h_prev and l_last > l_prev:
-      structure_label = "Haussière (HH / HL)"
+      structure_label = "Haussière (sommets/creux plus hauts)"
       biais_structure = True
     elif h_last < h_prev and l_last < l_prev:
-      structure_label = "Baissière (LH / LL)"
+      structure_label = "Baissière (sommets/creux plus bas)"
       biais_structure = False
   return {
       "pics_idx": pics_idx,
@@ -832,7 +930,7 @@ def analyser_structure_smc(df: pd.DataFrame) -> dict:
 
 
 def calculer_liquidite_et_structure(
-    df: pd.DataFrame, prix_act: float, atr_v: float
+    df: pd.DataFrame, prix_act: float, atr_v: float, seuil_schema_pct: int = 75
 ) -> dict:
   highs, lows, closes, opens = (
       df["High"].to_numpy(dtype=float),
@@ -889,10 +987,11 @@ def calculer_liquidite_et_structure(
       + (1 if rsi_act <= 50 else 0)
       + (2 if smc["biais_structure"] is False else 0)
   )
-  figure_match = detecter_figure_chartiste(df)
+  figure_match = detecter_figure_chartiste(df, seuil_pct=seuil_schema_pct)
+  schema_valide = bool(figure_match.get("valide", False))
   sens_brut = (
       (figure_match["sens"] == 1)
-      if figure_match["sens"] != 0
+      if (schema_valide and figure_match["sens"] != 0)
       else (
           bool(smc["biais_structure"])
           if smc["biais_structure"] is not None
@@ -907,6 +1006,7 @@ def calculer_liquidite_et_structure(
       "structure_label": smc["structure_label"],
       "biais_structure": smc["biais_structure"],
       "figure_match": figure_match,
+      "schema_valide": schema_valide,
       "figure_txt": figure_match["texte"],
       "sens_brut": sens_brut,
       "retournement_rapide": abs(score_h - score_b) >= 2,
@@ -987,7 +1087,7 @@ def mettre_a_jour_trade_virtuel(
         "id": f"{symbole}-{horizon_txt}-{heure_paris_maintenant()}",
         "symbole": symbole,
         "horizon": horizon_txt,
-        "sens": "BUY" if est_hausse else "SELL",
+        "sens": "ACHETER" if est_hausse else "VENDRE",
         "est_hausse": est_hausse,
         "entree": entree_v,
         "stop": stop_v,
@@ -1011,7 +1111,7 @@ def mettre_a_jour_trade_virtuel(
       ajouter_entree_journal({
           "Heure": heure_paris_maintenant(),
           "Actif": symbole,
-          "Sens": "BUY",
+          "Sens": "ACHETER",
           "Résultat": "GAGNÉ TP3 ✓",
       })
       sauvegarder_memoire_disque()
@@ -1023,7 +1123,7 @@ def mettre_a_jour_trade_virtuel(
       ajouter_entree_journal({
           "Heure": heure_paris_maintenant(),
           "Actif": symbole,
-          "Sens": "BUY",
+          "Sens": "ACHETER",
           "Résultat": "PERDU STOP 🛑",
       })
       sauvegarder_memoire_disque()
@@ -1039,7 +1139,7 @@ def mettre_a_jour_trade_virtuel(
       ajouter_entree_journal({
           "Heure": heure_paris_maintenant(),
           "Actif": symbole,
-          "Sens": "SELL",
+          "Sens": "VENDRE",
           "Résultat": "GAGNÉ TP3 ✓",
       })
       sauvegarder_memoire_disque()
@@ -1051,7 +1151,7 @@ def mettre_a_jour_trade_virtuel(
       ajouter_entree_journal({
           "Heure": heure_paris_maintenant(),
           "Actif": symbole,
-          "Sens": "SELL",
+          "Sens": "VENDRE",
           "Résultat": "PERDU STOP 🛑",
       })
       sauvegarder_memoire_disque()
@@ -1214,14 +1314,20 @@ if col_r2.button("Déverrouiller"):
   st.rerun()
 
 spread_points = st.sidebar.number_input(
-    "Spread estimé",
+    "Écart estimé",
     min_value=0.0,
     value=141.5 if categorie_actif(actif_cible) == "crypto" else 0.5,
     key=f"spread_{actif_cible}",
 )
 afficher_zones_smc = st.sidebar.checkbox("Afficher zones SMC / Fib", value=True)
+afficher_schema_ref = st.sidebar.checkbox(
+    "Tracer le schéma de référence", value=True
+)
+seuil_schema_pct = st.sidebar.slider(
+    "Seuil schéma (%)", min_value=50, max_value=95, value=75, step=5
+)
 afficher_essais_graph = st.sidebar.checkbox(
-    "Afficher entrées / sorties backtest", value=True
+    "Afficher entrées / sorties essais", value=True
 )
 bloquer_si_ferme = st.sidebar.checkbox("Alerter si marché fermé", value=True)
 simuler_3_3 = st.sidebar.checkbox("Test 3/3 bougies", value=False)
@@ -1323,7 +1429,9 @@ def calculer_actif_auto(
   cle_plan = f"{symbole}|{cfg['intervalle']}|offset:{round(offset, 2)}"
   aj = obtenir_ajustement_auto(cle_mem)
   bt_info = executer_essais_historiques(cle_mem, df_g, cfg["mult_stop"])
-  liq = calculer_liquidite_et_structure(df_g, prix_g, atr_g)
+  liq = calculer_liquidite_et_structure(
+      df_g, prix_g, atr_g, seuil_schema_pct=seuil_schema_pct
+  )
 
   hausse_b, bougies_val, trois_val = evaluer_3_bougies_persistant(
       df_g, liq["sens_brut"], simuler_3_3
@@ -1337,7 +1445,6 @@ def calculer_actif_auto(
       if len(df_g) >= 5
       else 0.0
   )
-  # Ne force pas le sens de la capture si la pente récente va dans le sens opposé
   if (
       symbole == actif_cible
       and aligner_photo
@@ -1371,11 +1478,8 @@ def calculer_actif_auto(
   tp3_v = tp2_v + pas if hausse_b else max(0.0001, tp2_v - pas)
   stop_v = max(0.0001, entree_v - dist_s) if hausse_b else entree_v + dist_s
 
-  # Garde-fou anti-faux signal : interdit un BUY si le SL est au-dessus du prix actuel
   signal_valide_prix = (stop_v < prix_v) if hausse_b else (stop_v > prix_v)
-  direction_txt = (
-      "SCÉNARIO BUY → ACHETER" if hausse_b else "SCÉNARIO SELL → VENDRE"
-  )
+  direction_txt = "SCÉNARIO ACHETER" if hausse_b else "SCÉNARIO VENDRE"
 
   plan_ex = st.session_state.plans_actifs.get(cle_plan)
   tp1_atteint = (
@@ -1419,7 +1523,7 @@ def calculer_actif_auto(
   return {
       "df": df_g,
       "journee_info": journee_info,
-      "alignement_txt": "ALIGNÉ (1d)" if aligne_journee else "CONTRE-SENS (1d)",
+      "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
       "photo_appliquee": photo_appliquee,
       "ut_photo": ut_photo or "auto",
       "source_prix": source_prix,
@@ -1483,7 +1587,7 @@ def mettre_a_jour_tous_actifs_en_arriere_plan() -> dict[str, dict]:
 
 def evaluer_action_graphique(cible_courante: dict) -> dict:
   est_hausse = bool(cible_courante["est_hausse"])
-  sens_txt = "ACHETER (BUY)" if est_hausse else "VENDRE (SELL)"
+  sens_txt = "ACHETER" if est_hausse else "VENDRE"
   t_info = cible_courante.get("timing_info", {})
   sv = cible_courante.get("suivi_virtuel", {})
   statut_sv = str(sv.get("statut", ""))
@@ -1505,7 +1609,7 @@ def evaluer_action_graphique(cible_courante: dict) -> dict:
     return {
         "action": f"FAIRE : {sens_txt}",
         "couleur": "#10b981",
-        "short": "BUY" if est_hausse else "SELL",
+        "short": sens_txt,
         "symbole_pt": "triangle-up" if est_hausse else "triangle-down",
     }
   return {
@@ -1520,10 +1624,14 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
   if not captures_xtb:
     return
   est_hausse = bool(cible_courante["est_hausse"])
+  act = evaluer_action_graphique(cible_courante)
+  liq_info = cible_courante["liq"]
   plan_vis = {
       "prix": cible_courante["prix"],
       "est_hausse": est_hausse,
-      "figure_nom": cible_courante["liq"]["figure_match"]["nom"],
+      "verdict_fr": act["action"],
+      "figure_nom": liq_info["figure_match"]["nom"],
+      "schema_valide": liq_info.get("schema_valide", False),
       "ut_label": f"UT {cfg['intervalle']} / photo {cible_courante['ut_photo']}",
       "entree": cible_courante["entree"],
       "stop": cible_courante["stop"],
@@ -1531,7 +1639,7 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
       "tp2": cible_courante["tp2"],
       "tp3": cible_courante["tp3"],
   }
-  st.markdown("### 🖼️ Captures XTB annotées (ENTRÉE, SL, TP1, TP2, TP3)")
+  st.markdown("### 🖼️ Captures XTB annotées (Schéma, verdict & niveaux)")
   for f_img in captures_xtb:
     info_photo = analyser_capture_locale(
         f_img, plan_vis, prix_ref=cible_courante["prix"]
@@ -1542,8 +1650,8 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
           info_photo["image_annotee"],
           use_container_width=True,
           caption=(
-              f"{info_photo['nom']} — {ut_txt} — {info_photo['resume']} | Sens"
-              f" {'BUY' if est_hausse else 'SELL'}"
+              f"{info_photo['nom']} — {ut_txt} — {info_photo['resume']} |"
+              f" {act['action']} | Figure : {plan_vis['figure_nom']}"
           ),
       )
 
@@ -1588,14 +1696,14 @@ def afficher_chiffres_live() -> dict:
   classe_timing = "box-timing-go" if t_info["bon_moment"] else "box-timing-wait"
   st.markdown(
       f'<div class="{classe_timing}">⏱️ <b>Timing :</b>'
-      f" {t_info['verdict_timing']} | 🧪 <b>Backtest ({bt_info['essais']}) :</b>"
+      f" {t_info['verdict_timing']} | 🧪 <b>Essais ({bt_info['essais']}) :</b>"
       f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}%{photo_tag}</div>",
       unsafe_allow_html=True,
   )
   st.markdown(
-      f'<div class="box-dual">🗓️ <b>Journée (1d) :</b> {j_info["sens_txt"]} |'
+      f'<div class="box-dual">🗓️ <b>Journée (1j) :</b> {j_info["sens_txt"]} |'
       f" ⏱️ <b>{horizon_choix} :</b> {cible_courante['alignement_txt']} | 🤖"
-      f" <b>Bilan :</b> {sv['wins']}W / {sv['losses']}L ({sv['statut']})</div>",
+      f" <b>Bilan :</b> {sv['wins']}G / {sv['losses']}P ({sv['statut']})</div>",
       unsafe_allow_html=True,
   )
 
@@ -1627,8 +1735,8 @@ def afficher_chiffres_live() -> dict:
       for x in liq_info["ssl"]
   )
   st.markdown(
-      f'<div class="box-liq">🔴 <b>BSL :</b> {bsl_html} | 🟢 <b>SSL :</b>'
-      f" {ssl_html}</div>",
+      f'<div class="box-liq">🔴 <b>Liquidité haute :</b> {bsl_html} | 🟢'
+      f" <b>Liquidité basse :</b> {ssl_html}</div>",
       unsafe_allow_html=True,
   )
 
@@ -1680,6 +1788,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
     st.rerun()
 
   liq_info = cible_courante["liq"]
+  fig_nom = liq_info["figure_match"]["nom"]
+  schema_valide = bool(liq_info.get("schema_valide", False))
   est_hausse = bool(cible_courante["est_hausse"])
   prix_act = cible_courante["prix"]
   entree_auto = cible_courante["entree"]
@@ -1693,7 +1803,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   st.markdown(
       f'<div class="box-chart-hdr"><b>{actif_cible} ({cfg["intervalle"]})</b>'
       f' • <span style="color:{act["couleur"]};font-weight:700;">{act["action"]}</span>'
-      f' • Figure : <b>{liq_info["figure_txt"]}</b><br>'
+      f' • Schéma : <b>{liq_info["figure_txt"]}</b><br>'
       f'<span style="color:#cbd5e1;font-size:0.88rem;">'
       f"Entrée: <b>{formater_prix(entree_auto)}</b> | SL:"
       f" <b>{formater_prix(stop_auto)}</b> | TP1:"
@@ -1726,6 +1836,24 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       row=1,
       col=1,
   )
+
+  if afficher_schema_ref and schema_valide and len(df_cible) >= 36:
+    fen_s = df_cible.tail(36)
+    low_s = float(fen_s["Low"].min())
+    high_s = float(fen_s["High"].max())
+    amp_s = max(high_s - low_s, 1e-9)
+    prof_y = low_s + profil_schema_normalise(fig_nom) * amp_s
+    fig.add_trace(
+        go.Scatter(
+            x=fen_s.index,
+            y=prof_y,
+            mode="lines",
+            name=f"Schéma : {fig_nom}",
+            line=dict(color="#facc15", width=2.0, dash="dash"),
+        ),
+        row=1,
+        col=1,
+    )
 
   if afficher_essais_graph and bt_info.get("marqueurs"):
     date_min = df_cible.index[0]
@@ -1885,7 +2013,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           x=x_proj,
           y=y_proj,
           mode="lines+markers",
-          name="Projection suite",
+          name="Projection suivante",
           line=dict(color="#38bdf8" if est_hausse else "#f87171", width=2.6),
           marker=dict(size=7),
       ),
@@ -1895,7 +2023,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   fig.add_annotation(
       x=x_proj[-1],
       y=y_proj[-1],
-      text="BUY → TP3" if est_hausse else "SELL → TP3",
+      text="ACHETER → TP3" if est_hausse else "VENDRE → TP3",
       showarrow=True,
       arrowhead=2,
       ax=0,
@@ -1911,10 +2039,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           x=[df_cible.index[-1]],
           y=[prix_act],
           mode="markers",
-          name=f"Verdict: {act['short']}",
-          marker=dict(
-              symbol=act["symbole_pt"], size=13, color=act["couleur"]
-          ),
+          name=f"Verdict : {act['short']}",
+          marker=dict(symbol=act["symbole_pt"], size=13, color=act["couleur"]),
       ),
       row=1,
       col=1,
@@ -1989,9 +2115,7 @@ def afficher_catalogue_figures() -> None:
 
 
 def afficher_journal_virtuel() -> None:
-  with st.expander(
-      "🤖 Journal virtuel, essais backtest & mémoire disque", expanded=False
-  ):
+  with st.expander("🤖 Journal virtuel, essais & mémoire disque", expanded=False):
     if st.session_state.journal_virtuel:
       st.dataframe(
           pd.DataFrame(st.session_state.journal_virtuel),
@@ -2009,10 +2133,10 @@ def afficher_lexique_sigles() -> None:
         <table class="table-lexique">
           <thead><tr><th>Sigle</th><th>Signification</th></tr></thead>
           <tbody>
-            <tr><td><b>BUY / SELL</b></td><td>Achat / Vente</td></tr>
+            <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
             <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
             <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
-            <tr><td><b>BSL / SSL</b></td><td>Liquidité haute / basse</td></tr>
+            <tr><td><b>Liquidité haute / basse</b></td><td>Zones de sommets / creux à surveiller</td></tr>
           </tbody>
         </table>
         """,
