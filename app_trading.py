@@ -189,7 +189,6 @@ for cle_init, val_init in [
     ("backtest_cache", {}),
     ("nonce_fetch", 0),
     ("calage_capture", None),
-    ("plan_manuel_verrou", {}),
 ]:
   if cle_init not in st.session_state:
     st.session_state[cle_init] = val_init
@@ -1171,7 +1170,6 @@ def synchroniser_calage_capture(
     expire_ts = float(calage.get("expire_ts", 0.0))
     if now_dt.timestamp() >= expire_ts:
       st.session_state.calage_capture = None
-      st.session_state.plan_manuel_verrou.pop(symbole, None)
       calage = None
 
   if info_capture is not None:
@@ -1302,89 +1300,38 @@ df_graph_apercu = charger_donnees(
     utiliser_tick_yf=True,
 )
 
-# --- PATCH CALAGE MANUEL (SIDEBAR) ---
-with st.sidebar.expander("🎛️ Calage manuel XTB (2 min)", expanded=False):
-  prix_xtb_manuel = st.number_input(
-      "Prix XTB manuel",
-      min_value=0.0,
-      value=float(prix_brut_yahoo if prix_brut_yahoo > 0 else 0.0),
-      step=0.5,
-      format="%.4f" if prix_brut_yahoo < 100 else "%.2f",
-      key=f"prix_xtb_manuel_{actif_cible}",
-  )
-  sens_manuel_choix = st.selectbox(
-      "Sens forcé (si verrouillé)",
-      ["Auto (marché)", "ACHETER", "VENDRE"],
-      key=f"sens_manuel_{actif_cible}",
-  )
-  col_m1, col_m2 = st.columns(2)
-  entree_man = col_m1.number_input(
-      "Entrée",
-      min_value=0.0,
-      value=0.0,
-      step=0.5,
-      key=f"entree_man_{actif_cible}",
-  )
-  stop_man = col_m2.number_input(
-      "Stop (SL)",
-      min_value=0.0,
-      value=0.0,
-      step=0.5,
-      key=f"stop_man_{actif_cible}",
-  )
-  col_t1, col_t2, col_t3 = st.columns(3)
-  tp1_man = col_t1.number_input(
-      "TP1", min_value=0.0, value=0.0, step=0.5, key=f"tp1_man_{actif_cible}"
-  )
-  tp2_man = col_t2.number_input(
-      "TP2", min_value=0.0, value=0.0, step=0.5, key=f"tp2_man_{actif_cible}"
-  )
-  tp3_man = col_t3.number_input(
-      "TP3", min_value=0.0, value=0.0, step=0.5, key=f"tp3_man_{actif_cible}"
-  )
-  verrou_manuel = st.checkbox(
-      "Verrouiller Entrée / SL / TP",
-      value=bool(st.session_state.plan_manuel_verrou.get(actif_cible, {}).get("actif", False)),
-      key=f"verrou_man_chk_{actif_cible}",
-  )
-  if st.button("📌 Caler 2 min sur ce prix", width="stretch"):
-    now_dt = maintenant_paris()
-    prix_ref_cal = float(prix_xtb_manuel) if prix_xtb_manuel > 0 else prix_brut_yahoo
-    if prix_ref_cal > 0:
-      st.session_state.calage_capture = {
-          "source": "manuel",
-          "empreinte": f"manuel_{actif_cible}_{prix_ref_cal}_{now_dt.timestamp():.0f}",
-          "symbole": actif_cible,
-          "nom": "calage_manuel",
-          "prix_capture": prix_ref_cal,
-          "offset": float(prix_ref_cal - prix_brut_yahoo) if prix_brut_yahoo > 0 else 0.0,
-          "debut_str": now_dt.strftime("%H:%M:%S"),
-          "expire_ts": now_dt.timestamp() + DUREE_CALAGE_SECONDES,
-          "df_fige": df_graph_apercu.copy() if df_graph_apercu is not None else None,
-      }
-      if verrou_manuel or any(v > 0 for v in (entree_man, stop_man, tp1_man, tp2_man, tp3_man)):
-        st.session_state.plan_manuel_verrou[actif_cible] = {
-            "actif": True,
-            "sens": sens_manuel_choix,
-            "entree": float(entree_man) if entree_man > 0 else None,
-            "stop": float(stop_man) if stop_man > 0 else None,
-            "tp1": float(tp1_man) if tp1_man > 0 else None,
-            "tp2": float(tp2_man) if tp2_man > 0 else None,
-            "tp3": float(tp3_man) if tp3_man > 0 else None,
-        }
-      st.rerun()
-  elif verrou_manuel:
-    st.session_state.plan_manuel_verrou[actif_cible] = {
-        "actif": True,
-        "sens": sens_manuel_choix,
-        "entree": float(entree_man) if entree_man > 0 else None,
-        "stop": float(stop_man) if stop_man > 0 else None,
-        "tp1": float(tp1_man) if tp1_man > 0 else None,
-        "tp2": float(tp2_man) if tp2_man > 0 else None,
-        "tp3": float(tp3_man) if tp3_man > 0 else None,
+# --- CALAGE MANUEL SIMPLE (PRIX BTC / OR UNIQUEMENT) ---
+prix_xtb_manuel = st.sidebar.number_input(
+    f"Prix XTB ({actif_cible})",
+    min_value=0.0,
+    value=float(prix_brut_yahoo if prix_brut_yahoo > 0 else 0.0),
+    step=0.5,
+    format="%.4f" if prix_brut_yahoo < 100 else "%.2f",
+    key=f"prix_xtb_manuel_{actif_cible}",
+)
+if st.sidebar.button("📌 Caler 2 min", width="stretch"):
+  now_dt = maintenant_paris()
+  if prix_xtb_manuel > 0:
+    st.session_state.calage_capture = {
+        "source": "manuel",
+        "empreinte": (
+            f"manuel_{actif_cible}_{prix_xtb_manuel}_{now_dt.timestamp():.0f}"
+        ),
+        "symbole": actif_cible,
+        "nom": "calage_manuel",
+        "prix_capture": float(prix_xtb_manuel),
+        "offset": (
+            float(prix_xtb_manuel - prix_brut_yahoo)
+            if prix_brut_yahoo > 0
+            else 0.0
+        ),
+        "debut_str": now_dt.strftime("%H:%M:%S"),
+        "expire_ts": now_dt.timestamp() + DUREE_CALAGE_SECONDES,
+        "df_fige": (
+            df_graph_apercu.copy() if df_graph_apercu is not None else None
+        ),
     }
-  else:
-    st.session_state.plan_manuel_verrou.pop(actif_cible, None)
+    st.rerun()
 
 calage_actif = synchroniser_calage_capture(
     actif_cible, capture_active, prix_brut_yahoo, df_graph_apercu
@@ -1404,7 +1351,6 @@ elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
 
 if st.sidebar.button("🔄 Resynchroniser Yahoo"):
   st.session_state.calage_capture = None
-  st.session_state.plan_manuel_verrou.pop(actif_cible, None)
   st.session_state.nonce_fetch += 1
   for k in list(st.session_state.dernier_df_valide.keys()):
     if k.startswith(f"{actif_cible}|"):
@@ -1611,15 +1557,6 @@ def calculer_actif_auto(
       capture_active.get("ut_detectee") if capture_active is not None else None
   )
 
-  verrou_cfg = st.session_state.plan_manuel_verrou.get(symbole, {})
-  verrou_actif = bool(verrou_cfg.get("actif", False))
-  if verrou_actif:
-    sens_cfg = verrou_cfg.get("sens", "Auto (marché)")
-    if sens_cfg == "ACHETER":
-      hausse_b = True
-    elif sens_cfg == "VENDRE":
-      hausse_b = False
-
   dist_s = max(
       atr_g * max(0.5, cfg["mult_stop"] + float(aj["mult_stop_bonus"])),
       prix_v * 0.0025,
@@ -1631,18 +1568,6 @@ def calculer_actif_auto(
   tp2_v = tp1_v + pas if hausse_b else max(0.0001, tp1_v - pas)
   tp3_v = tp2_v + pas if hausse_b else max(0.0001, tp2_v - pas)
   stop_v = max(0.0001, entree_v - dist_s) if hausse_b else entree_v + dist_s
-
-  if verrou_actif:
-    if verrou_cfg.get("entree") is not None:
-      entree_v = float(verrou_cfg["entree"])
-    if verrou_cfg.get("stop") is not None:
-      stop_v = float(verrou_cfg["stop"])
-    if verrou_cfg.get("tp1") is not None:
-      tp1_v = float(verrou_cfg["tp1"])
-    if verrou_cfg.get("tp2") is not None:
-      tp2_v = float(verrou_cfg["tp2"])
-    if verrou_cfg.get("tp3") is not None:
-      tp3_v = float(verrou_cfg["tp3"])
 
   signal_valide_prix = (stop_v < prix_v) if hausse_b else (stop_v > prix_v)
   direction_txt = "SCÉNARIO ACHETER" if hausse_b else "SCÉNARIO VENDRE"
@@ -1684,7 +1609,7 @@ def calculer_actif_auto(
   signal_confirme = bool(
       signal_valide_prix
       and not calage_contradictoire
-      and (verrou_actif or trois_validees or liq_base["retournement_rapide"])
+      and (trois_validees or liq_base["retournement_rapide"])
   )
   risque_v = reservoir * (risque_pct / 100.0)
   risque_u = max(abs(entree_v - stop_v), 1e-9)
@@ -1693,7 +1618,6 @@ def calculer_actif_auto(
       "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
       "photo_appliquee": photo_forcee,
-      "verrou_manuel": verrou_actif,
       "calage_contradictoire": calage_contradictoire,
       "reste_calage": int(calage["reste_sec"]) if photo_forcee else 0,
       "ut_photo": ut_photo or "auto",
@@ -1857,11 +1781,9 @@ def afficher_chiffres_live() -> dict:
   t_info = cible_courante["timing_info"]
   derniere_bougie = str(cible_courante["df"].index[-1])
 
-  verrou_badge = " 🔒 MANUEL" if cible_courante.get("verrou_manuel") else ""
   st.markdown(
       f"### 📊 {p_actif['nom']} ({actif_cible}) — {formater_prix(prix_act)}"
-      f" *({cible_courante['source_prix']}{verrou_badge})* | Bougie :"
-      f" {derniere_bougie}"
+      f" *({cible_courante['source_prix']})* | Bougie : {derniere_bougie}"
   )
   if cible_courante.get("calage_contradictoire"):
     st.warning(
