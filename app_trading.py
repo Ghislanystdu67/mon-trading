@@ -562,22 +562,34 @@ def annoter_capture_xtb(
       if plan_visuel and plan_visuel.get("figure_nom")
       else "Structure libre"
   )
-  schema_valide = bool(plan_visuel.get("schema_valide", False)) if plan_visuel else False
-  if schema_valide and fig_nom != "Structure libre":
+  schema_valide = (
+      bool(plan_visuel.get("schema_valide", False)) if plan_visuel else False
+  )
+  afficher_sous_seuil = (
+      bool(plan_visuel.get("afficher_sous_seuil", False))
+      if plan_visuel
+      else False
+  )
+  tracer_schema_photo = (schema_valide or afficher_sous_seuil) and (
+      fig_nom != "Structure libre"
+  )
+  if tracer_schema_photo:
     prof = profil_schema_normalise(fig_nom)
     gx0, gx1 = x_start + 12, min(x_right - 12, x_start + 190)
     gy0, gy1 = y_zone_top + 10, min(y_zone_bot - 10, y_zone_top + 78)
     if gx1 - gx0 > 30 and gy1 - gy0 > 20:
+      alpha_col = 255 if schema_valide else 160
       draw.rectangle(
           [gx0 - 4, gy0 - 14, gx1 + 4, gy1 + 4],
           fill=(11, 15, 23, 210),
           outline=(250, 204, 21, 220),
           width=1,
       )
+      suffix_s = "" if schema_valide else " (approx.)"
       draw.text(
           (gx0, gy0 - 12),
-          f"Schéma: {fig_nom[:22]}",
-          fill=(250, 204, 21, 255),
+          f"Schéma: {fig_nom[:16]}{suffix_s}",
+          fill=(250, 204, 21, alpha_col),
           font=font,
       )
       pts = [
@@ -587,7 +599,7 @@ def annoter_capture_xtb(
           )
           for k, val_p in enumerate(prof)
       ]
-      draw.line(pts, fill=(250, 204, 21, 255), width=2)
+      draw.line(pts, fill=(250, 204, 21, alpha_col), width=2)
 
   x_mid = int((x_start + x_end) * 0.5)
   y_mid = int((y_entry + y_tp3) * 0.5)
@@ -700,6 +712,7 @@ def detecter_figure_chartiste(df: pd.DataFrame, seuil_pct: int = 75) -> dict:
   if df is None or len(df) < 25:
     return {
         "nom": "Structure libre",
+        "candidat": "Structure libre",
         "sens": 0,
         "score": 50,
         "valide": False,
@@ -744,14 +757,16 @@ def detecter_figure_chartiste(df: pd.DataFrame, seuil_pct: int = 75) -> dict:
   if score < int(seuil_pct):
     return {
         "nom": "Structure libre",
+        "candidat": nom,
         "sens": 0,
         "score": score,
         "valide": False,
-        "texte": f"Structure libre ({score}% < {seuil_pct}%)",
+        "texte": f"Structure libre ({score}% < {seuil_pct}% — {nom})",
     }
 
   return {
       "nom": nom,
+      "candidat": nom,
       "sens": sens,
       "score": score,
       "valide": True,
@@ -1326,6 +1341,9 @@ afficher_schema_ref = st.sidebar.checkbox(
 seuil_schema_pct = st.sidebar.slider(
     "Seuil schéma (%)", min_value=50, max_value=95, value=75, step=5
 )
+afficher_schema_sous_seuil = st.sidebar.checkbox(
+    "Afficher le schéma même sous le seuil", value=False
+)
 afficher_essais_graph = st.sidebar.checkbox(
     "Afficher entrées / sorties essais", value=True
 )
@@ -1626,12 +1644,20 @@ def afficher_captures_annotees(cible_courante: dict) -> None:
   est_hausse = bool(cible_courante["est_hausse"])
   act = evaluer_action_graphique(cible_courante)
   liq_info = cible_courante["liq"]
+  fig_match = liq_info["figure_match"]
+  schema_valide = bool(liq_info.get("schema_valide", False))
+  fig_nom_vis = (
+      fig_match["nom"]
+      if schema_valide
+      else fig_match.get("candidat", "Structure libre")
+  )
   plan_vis = {
       "prix": cible_courante["prix"],
       "est_hausse": est_hausse,
       "verdict_fr": act["action"],
-      "figure_nom": liq_info["figure_match"]["nom"],
-      "schema_valide": liq_info.get("schema_valide", False),
+      "figure_nom": fig_nom_vis,
+      "schema_valide": schema_valide,
+      "afficher_sous_seuil": bool(afficher_schema_sous_seuil),
       "ut_label": f"UT {cfg['intervalle']} / photo {cible_courante['ut_photo']}",
       "entree": cible_courante["entree"],
       "stop": cible_courante["stop"],
@@ -1788,8 +1814,13 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
     st.rerun()
 
   liq_info = cible_courante["liq"]
-  fig_nom = liq_info["figure_match"]["nom"]
+  fig_match = liq_info["figure_match"]
   schema_valide = bool(liq_info.get("schema_valide", False))
+  fig_nom = (
+      fig_match["nom"]
+      if schema_valide
+      else fig_match.get("candidat", "Structure libre")
+  )
   est_hausse = bool(cible_courante["est_hausse"])
   prix_act = cible_courante["prix"]
   entree_auto = cible_courante["entree"]
@@ -1837,18 +1868,30 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       col=1,
   )
 
-  if afficher_schema_ref and schema_valide and len(df_cible) >= 36:
+  tracer_schema_graph = (
+      afficher_schema_ref
+      and (schema_valide or afficher_schema_sous_seuil)
+      and fig_nom != "Structure libre"
+      and len(df_cible) >= 36
+  )
+  if tracer_schema_graph:
     fen_s = df_cible.tail(36)
     low_s = float(fen_s["Low"].min())
     high_s = float(fen_s["High"].max())
     amp_s = max(high_s - low_s, 1e-9)
     prof_y = low_s + profil_schema_normalise(fig_nom) * amp_s
+    label_schema = (
+        f"Schéma : {fig_nom}"
+        if schema_valide
+        else f"Schéma (sous seuil) : {fig_nom}"
+    )
     fig.add_trace(
         go.Scatter(
             x=fen_s.index,
             y=prof_y,
             mode="lines",
-            name=f"Schéma : {fig_nom}",
+            name=label_schema,
+            opacity=1.0 if schema_valide else 0.55,
             line=dict(color="#facc15", width=2.0, dash="dash"),
         ),
         row=1,
