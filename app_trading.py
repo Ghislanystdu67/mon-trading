@@ -89,22 +89,31 @@ PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
 
 CATALOGUE_FIGURES = [
-    {"nom": "Double sommet", "sens": -1, "famille": "Rejet haut"},
-    {"nom": "Triple sommet", "sens": -1, "famille": "Rejet haut"},
-    {"nom": "Épaule-Tête-Épaule", "sens": -1, "famille": "Rejet haut"},
-    {"nom": "Biseau ascendant", "sens": -1, "famille": "Biseau"},
-    {"nom": "Élargissement haut", "sens": -1, "famille": "Élargissement"},
-    {"nom": "Double creux", "sens": 1, "famille": "Rebond bas"},
-    {"nom": "Triple creux", "sens": 1, "famille": "Rebond bas"},
-    {"nom": "Épaule-Tête-Épaule inversée", "sens": 1, "famille": "Rebond bas"},
-    {"nom": "Creux arrondi", "sens": 1, "famille": "Arrondi"},
-    {"nom": "Biseau descendant", "sens": 1, "famille": "Biseau"},
-    {"nom": "Frappe sur la nuque haussière", "sens": 1, "famille": "Continuation"},
-    {"nom": "Écart Tasuki haussier", "sens": 1, "famille": "Continuation"},
-    {"nom": "Maintien haussier (Mat Hold)", "sens": 1, "famille": "Continuation"},
-    {"nom": "Trois lignes haussières", "sens": 1, "famille": "Continuation"},
-    {"nom": "Méthode des 3 hausses", "sens": 1, "famille": "Continuation"},
-    {"nom": "Fenêtre haussière", "sens": 1, "famille": "Continuation"},
+    {"nom": "Head and Shoulders (Bearish)", "sens": -1, "famille": "Retournement"},
+    {"nom": "Inverse Head and Shoulders (Bullish)", "sens": 1, "famille": "Retournement"},
+    {"nom": "Double Top (Bearish)", "sens": -1, "famille": "Retournement"},
+    {"nom": "Double Bottom (Bullish)", "sens": 1, "famille": "Retournement"},
+    {"nom": "Triple Top (Bearish)", "sens": -1, "famille": "Retournement"},
+    {"nom": "Triple Bottom (Bullish)", "sens": 1, "famille": "Retournement"},
+    {"nom": "Ascending Triangle (Bullish)", "sens": 1, "famille": "Continuation"},
+    {"nom": "Descending Triangle (Bearish)", "sens": -1, "famille": "Continuation"},
+    {"nom": "Symmetrical Triangle (Breakout)", "sens": 0, "famille": "Cassure"},
+    {"nom": "Rising Wedge (Bearish)", "sens": -1, "famille": "Biseau"},
+    {"nom": "Falling Wedge (Bullish)", "sens": 1, "famille": "Biseau"},
+    {"nom": "Bullish Flag (Continuation)", "sens": 1, "famille": "Continuation"},
+    {"nom": "Bearish Flag (Continuation)", "sens": -1, "famille": "Continuation"},
+    {"nom": "Bullish Pennant (Continuation)", "sens": 1, "famille": "Continuation"},
+    {"nom": "Bearish Pennant (Continuation)", "sens": -1, "famille": "Continuation"},
+    {"nom": "Cup and Handle (Bullish)", "sens": 1, "famille": "Continuation"},
+    {"nom": "Inverted Cup and Handle (Bearish)", "sens": -1, "famille": "Continuation"},
+    {"nom": "Rectangle (Continuation)", "sens": 0, "famille": "Range"},
+    {"nom": "Rounding Bottom (Bullish)", "sens": 1, "famille": "Retournement"},
+    {"nom": "Rounding Top (Bearish)", "sens": -1, "famille": "Retournement"},
+    {"nom": "Diamond Top (Bearish)", "sens": -1, "famille": "Retournement"},
+    {"nom": "Diamond Bottom (Bullish)", "sens": 1, "famille": "Retournement"},
+    {"nom": "Broadening Wedge (Volatile)", "sens": 0, "famille": "Volatilité"},
+    {"nom": "Megaphone (Expanding)", "sens": 0, "famille": "Volatilité"},
+    {"nom": "Channel (Continuation)", "sens": 0, "famille": "Canal"},
 ]
 
 st.set_page_config(
@@ -403,47 +412,100 @@ def extraire_prix_candidats_ocr(texte: str, prix_ref: float) -> list[float]:
 
 def profil_schema_normalise(nom_figure: str) -> np.ndarray:
   x = np.linspace(0.0, 1.0, 36)
-  if nom_figure == "Double sommet":
+  if "Double Top" in nom_figure or "Triple Top" in nom_figure:
     return np.interp(
         x, [0.0, 0.25, 0.45, 0.72, 1.0], [0.3, 0.95, 0.55, 0.93, 0.15]
     )
-  if nom_figure == "Triple sommet":
-    return np.interp(
-        x,
-        [0.0, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0],
-        [0.25, 0.92, 0.58, 0.95, 0.58, 0.90, 0.15],
-    )
-  if nom_figure == "Épaule-Tête-Épaule":
+  if "Head and Shoulders" in nom_figure and "Inverse" not in nom_figure:
     return np.interp(
         x,
         [0.0, 0.2, 0.35, 0.55, 0.72, 0.85, 1.0],
         [0.2, 0.72, 0.45, 1.0, 0.45, 0.70, 0.1],
     )
-  if nom_figure == "Biseau ascendant":
+  if "Rising Wedge" in nom_figure:
     return np.interp(x, [0.0, 0.35, 0.7, 1.0], [0.25, 0.78, 0.92, 0.35])
-  if nom_figure == "Élargissement haut":
+  if "Broadening Wedge" in nom_figure or "Megaphone" in nom_figure:
     return np.interp(
         x, [0.0, 0.25, 0.5, 0.75, 1.0], [0.45, 0.72, 0.35, 0.95, 0.15]
     )
-  if nom_figure == "Double creux":
+  if "Double Bottom" in nom_figure or "Triple Bottom" in nom_figure:
     return np.interp(x, [0.0, 0.25, 0.48, 0.75, 1.0], [0.75, 0.1, 0.55, 0.12, 0.9])
-  if nom_figure == "Triple creux":
-    return np.interp(
-        x,
-        [0.0, 0.2, 0.35, 0.5, 0.65, 0.8, 1.0],
-        [0.75, 0.12, 0.48, 0.08, 0.48, 0.14, 0.9],
-    )
-  if nom_figure == "Épaule-Tête-Épaule inversée":
+  if "Inverse Head and Shoulders" in nom_figure:
     return np.interp(
         x,
         [0.0, 0.2, 0.35, 0.55, 0.72, 0.85, 1.0],
         [0.8, 0.32, 0.55, 0.05, 0.55, 0.34, 0.92],
     )
-  if nom_figure == "Creux arrondi":
+  if "Rounding Bottom" in nom_figure:
     return 0.15 + 0.75 * ((x - 0.5) ** 2) * 4.0
-  if nom_figure == "Biseau descendant":
+  if "Falling Wedge" in nom_figure:
     return np.interp(x, [0.0, 0.35, 0.7, 1.0], [0.85, 0.32, 0.18, 0.88])
   return np.interp(x, [0.0, 0.4, 0.65, 1.0], [0.15, 0.68, 0.52, 0.95])
+
+
+def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
+  """Détecte un balayage SSL/BSL, un MSS/BOS, un FVG et un Order Block récents."""
+  vide = {
+      "ssl_sweep": False,
+      "bsl_sweep": False,
+      "mss_bull": False,
+      "mss_bear": False,
+      "fvg": None,
+      "ob": None,
+      "setup_ict": "Aucun",
+  }
+  if df is None or len(df) < 12:
+    return vide
+
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+  opens = df["Open"].to_numpy(dtype=float)
+
+  prev_low = float(np.min(lows[-10:-3]))
+  prev_high = float(np.max(highs[-10:-3]))
+  ssl_sweep = bool(np.min(lows[-3:]) < prev_low and closes[-1] > prev_low)
+  bsl_sweep = bool(np.max(highs[-3:]) > prev_high and closes[-1] < prev_high)
+
+  mss_bull = bool(closes[-1] > prev_high)
+  mss_bear = bool(closes[-1] < prev_low)
+
+  fvg = None
+  for i in range(len(df) - 2, max(1, len(df) - 18), -1):
+    if lows[i] > highs[i - 2]:
+      fvg = {"type": "BULL", "low": float(highs[i - 2]), "high": float(lows[i])}
+      break
+    if highs[i] < lows[i - 2]:
+      fvg = {"type": "BEAR", "low": float(highs[i]), "high": float(lows[i - 2])}
+      break
+
+  ob = None
+  for i in range(len(df) - 3, max(0, len(df) - 18), -1):
+    if closes[i] < opens[i] and closes[i + 1] > highs[i]:
+      ob = {"type": "BULL", "low": float(lows[i]), "high": float(highs[i])}
+      break
+    if closes[i] > opens[i] and closes[i + 1] < lows[i]:
+      ob = {"type": "BEAR", "low": float(lows[i]), "high": float(highs[i])}
+      break
+
+  if ssl_sweep and (mss_bull or fvg is not None):
+    setup_ict = "ICT Bullish (SSL Sweep + MSS/FVG)"
+  elif bsl_sweep and (mss_bear or fvg is not None):
+    setup_ict = "ICT Bearish (BSL Sweep + MSS/FVG)"
+  elif fvg is not None:
+    setup_ict = f"FVG {fvg['type']}"
+  else:
+    setup_ict = "Neutre"
+
+  return {
+      "ssl_sweep": ssl_sweep,
+      "bsl_sweep": bsl_sweep,
+      "mss_bull": mss_bull,
+      "mss_bear": mss_bear,
+      "fvg": fvg,
+      "ob": ob,
+      "setup_ict": setup_ict,
+  }
 
 
 def _dessiner_fleche(
@@ -506,7 +568,7 @@ def trancher_verdict_unique(cible: dict, spread_val: float = 0.0) -> dict:
 
   raisons = []
   if not cible.get("signal_confirme"):
-    raisons.append("confirmation 3 bougies / retournement absente")
+    raisons.append("confirmation 3 bougies / ICT / retournement absente")
   if not t_info.get("bon_moment"):
     raisons.append("timing non prêt")
   if not spread_ok:
@@ -744,7 +806,9 @@ def analyser_capture_locale(
         else "ATTENDRE"
     )
     biais_visuel = (
-        1 if v_short in ("ACHETER", "GAGNÉ") else (-1 if v_short in ("VENDRE", "PERDU") else 0)
+        1
+        if v_short in ("ACHETER", "GAGNÉ")
+        else (-1 if v_short in ("VENDRE", "PERDU") else 0)
     )
 
     img_annotee = annoter_capture_xtb(img, biais_visuel, plan_visuel)
@@ -793,26 +857,26 @@ def detecter_figure_chartiste(df: pd.DataFrame, seuil_pct: int = 75) -> dict:
   pente_courte = float(c[-1] - c[-6]) if len(c) >= 6 else float(c[-1] - c[0])
 
   if rouges_recents >= 3 and pente_courte < 0:
-    nom, sens, score = "Double sommet", -1, 82
+    nom, sens, score = "Double Top (Bearish)", -1, 82
   elif verts_recents >= 3 and pente_courte > 0:
-    nom, sens, score = "Trois lignes haussières", 1, 80
+    nom, sens, score = "Bullish Flag (Continuation)", 1, 80
   elif abs(h1 - h2) / amp < 0.08 and c[-1] < (l1 + l2) * 0.52:
-    nom, sens, score = "Double sommet", -1, 84
+    nom, sens, score = "Double Top (Bearish)", -1, 84
   elif abs(l1 - l2) / amp < 0.08 and c[-1] > (h1 + h2) * 0.48:
-    nom, sens, score = "Double creux", 1, 84
+    nom, sens, score = "Double Bottom (Bullish)", 1, 84
   elif (h2 < h1 - amp * 0.04) and (l2 > l1 + amp * 0.04):
     nom, sens, score = (
-        ("Biseau ascendant", -1, 76)
+        ("Rising Wedge (Bearish)", -1, 76)
         if pente_courte > 0
-        else ("Biseau descendant", 1, 76)
+        else ("Falling Wedge (Bullish)", 1, 76)
     )
   elif (h2 > h1 + amp * 0.06) and (l2 < l1 - amp * 0.06):
-    nom, sens, score = "Élargissement haut", -1, 74
+    nom, sens, score = "Broadening Wedge (Volatile)", 0, 74
   else:
     nom, sens, score = (
-        ("Frappe sur la nuque haussière", 1, 65)
+        ("Cup and Handle (Bullish)", 1, 65)
         if pente_courte >= 0
-        else ("Épaule-Tête-Épaule", -1, 65)
+        else ("Head and Shoulders (Bearish)", -1, 65)
     )
 
   if score < int(seuil_pct):
@@ -960,13 +1024,15 @@ def calculer_vwap_serie(df: pd.DataFrame, fenetre: int = 24) -> pd.Series:
 
 def calculer_zone_fib_equilibre(df: pd.DataFrame, prix_act: float) -> dict:
   if df is None or len(df) < 10:
-    return {"eq_50": prix_act, "fib_618": prix_act * 0.995}
+    return {"eq_50": prix_act, "fib_618": prix_act * 0.995, "ote_low": prix_act * 0.99, "ote_high": prix_act * 0.996}
   fen = df.tail(min(len(df), 60))
   swing_low, swing_high = float(fen["Low"].min()), float(fen["High"].max())
   amp = max(swing_high - swing_low, 1e-9)
   return {
       "eq_50": swing_low + 0.50 * amp,
       "fib_618": swing_high - 0.618 * amp,
+      "ote_low": swing_high - 0.786 * amp,
+      "ote_high": swing_high - 0.618 * amp,
   }
 
 
@@ -1409,7 +1475,7 @@ spread_points = st.sidebar.number_input(
     value=141.5 if categorie_actif(actif_cible) == "crypto" else 0.5,
     key=f"spread_{actif_cible}",
 )
-afficher_zones_smc = st.sidebar.checkbox("Afficher zones SMC / Fib", value=True)
+afficher_zones_smc = st.sidebar.checkbox("Afficher zones SMC / Fib / ICT", value=True)
 afficher_schema_ref = st.sidebar.checkbox(
     "Tracer le schéma de référence", value=True
 )
@@ -1524,6 +1590,7 @@ def calculer_actif_auto(
   liq = calculer_liquidite_et_structure(
       df_g, prix_g, atr_g, seuil_schema_pct=seuil_schema_pct
   )
+  ict = detecter_setup_ict_smc(df_g)
   journee_info = analyser_journee_1d(symbole)
 
   hausse_b, bougies_val, trois_val = evaluer_3_bougies_persistant(
@@ -1599,8 +1666,12 @@ def calculer_actif_auto(
       float(df_c["High"].iloc[-3:].max()),
       float(df_c["Low"].iloc[-3:].min()),
   )
+  ict_valide = (ict["ssl_sweep"] and hausse_b) or (
+      ict["bsl_sweep"] and not hausse_b
+  )
   signal_confirme = bool(
-      signal_valide_prix and (trois_validees or liq["retournement_rapide"])
+      signal_valide_prix
+      and (trois_validees or liq["retournement_rapide"] or ict_valide)
   )
   risque_v = reservoir * (risque_pct / 100.0)
   risque_u = max(abs(entree_v - stop_v), 1e-9)
@@ -1632,6 +1703,7 @@ def calculer_actif_auto(
       "bougies_validees": bougies_val,
       "trois_validees": trois_validees,
       "liq": liq,
+      "ict": ict,
       "suivi_virtuel": suivi_virtuel,
       "timing_info": {
           "bon_moment": bool(
@@ -1731,6 +1803,7 @@ def afficher_chiffres_live() -> dict:
   p_actif = profil_actif(actif_cible)
   j_info = cible_courante["journee_info"]
   liq_info = cible_courante["liq"]
+  ict_info = cible_courante["ict"]
   prix_act = cible_courante["prix"]
   sv = cible_courante["suivi_virtuel"]
   bt_info = cible_courante["bt_info"]
@@ -1757,7 +1830,8 @@ def afficher_chiffres_live() -> dict:
   st.markdown(
       f'<div class="{classe_timing}">⏱️ <b>Timing :</b>'
       f" {t_info['verdict_timing']} | 🧪 <b>Essais ({bt_info['essais']}) :</b>"
-      f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}%</div>",
+      f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% | 🧠"
+      f" <b>ICT :</b> {ict_info['setup_ict']}</div>",
       unsafe_allow_html=True,
   )
   st.markdown(
@@ -1851,6 +1925,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
     st.rerun()
 
   liq_info = cible_courante["liq"]
+  ict_info = cible_courante["ict"]
   fig_match = liq_info["figure_match"]
   schema_valide = bool(liq_info.get("schema_valide", False))
   fig_nom = (
@@ -1881,7 +1956,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       f" <b>{formater_prix(stop_auto)}</b> | TP1:"
       f" <b>{formater_prix(tp1_auto)}</b> | TP2:"
       f" <b>{formater_prix(tp2_auto)}</b> | TP3:"
-      f" <b>{formater_prix(tp3_auto)}</b></span></div>",
+      f" <b>{formater_prix(tp3_auto)}</b> | ICT:"
+      f" <b>{ict_info['setup_ict']}</b></span></div>",
       unsafe_allow_html=True,
   )
 
@@ -1891,7 +1967,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       shared_xaxes=True,
       vertical_spacing=0.09,
       row_heights=[0.76, 0.24],
-      subplot_titles=("Prix, Effets & Niveaux", "RSI (14)"),
+      subplot_titles=("Prix, Effets SMC/ICT & Niveaux", "RSI (14)"),
   )
 
   fig.add_trace(
@@ -1921,6 +1997,46 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       row=1,
       col=1,
   )
+
+  if afficher_zones_smc:
+    x0_zone = df_cible.index[max(0, len(df_cible) - 24)]
+    x1_zone = df_cible.index[-1]
+    if ict_info.get("fvg"):
+      fvg = ict_info["fvg"]
+      c_fvg = (
+          "rgba(16, 185, 129, 0.14)"
+          if fvg["type"] == "BULL"
+          else "rgba(239, 68, 68, 0.14)"
+      )
+      fig.add_shape(
+          type="rect",
+          x0=x0_zone,
+          x1=x1_zone,
+          y0=fvg["low"],
+          y1=fvg["high"],
+          fillcolor=c_fvg,
+          line=dict(width=1, dash="dot", color="#a78bfa"),
+          row=1,
+          col=1,
+      )
+    if ict_info.get("ob"):
+      ob = ict_info["ob"]
+      c_ob = (
+          "rgba(56, 189, 248, 0.14)"
+          if ob["type"] == "BULL"
+          else "rgba(245, 158, 11, 0.14)"
+      )
+      fig.add_shape(
+          type="rect",
+          x0=x0_zone,
+          x1=x1_zone,
+          y0=ob["low"],
+          y1=ob["high"],
+          fillcolor=c_ob,
+          line=dict(width=1, color="#38bdf8"),
+          row=1,
+          col=1,
+      )
 
   tracer_schema_graph = (
       afficher_schema_ref
@@ -2221,7 +2337,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
 
 def afficher_catalogue_figures() -> None:
   with st.expander(
-      "📐 Figures enregistrées (fiches chartistes & chandeliers)", expanded=False
+      "📐 Figures enregistrées (25 fiches chartistes)", expanded=False
   ):
     st.dataframe(
         pd.DataFrame(CATALOGUE_FIGURES), width="stretch", hide_index=True
@@ -2250,7 +2366,8 @@ def afficher_lexique_sigles() -> None:
             <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
             <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
             <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
-            <tr><td><b>Liquidité haute / basse</b></td><td>Zones de sommets / creux à surveiller</td></tr>
+            <tr><td><b>SSL / BSL</b></td><td>Liquidité basse / haute</td></tr>
+            <tr><td><b>FVG / OB</b></td><td>Fair Value Gap / Order Block (ICT/SMC)</td></tr>
           </tbody>
         </table>
         """,
