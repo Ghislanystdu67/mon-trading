@@ -87,7 +87,6 @@ except ModuleNotFoundError:
 
 PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
-DUREE_CALAGE_SECONDES = 120.0
 
 CATALOGUE_FIGURES = [
     {"nom": "Double sommet", "sens": -1, "famille": "Rejet haut"},
@@ -188,7 +187,8 @@ for cle_init, val_init in [
     ("ajustements_auto", memoire_init.get("ajustements_auto", {})),
     ("backtest_cache", {}),
     ("nonce_fetch", 0),
-    ("calage_capture", None),
+    ("alignement_direct", {}),
+    ("dernier_alignement_log", {}),
 ]:
   if cle_init not in st.session_state:
     st.session_state[cle_init] = val_init
@@ -1158,51 +1158,20 @@ def mettre_a_jour_trade_virtuel(
   return {**tv, **aj}
 
 
-def synchroniser_calage_capture(
-    symbole: str,
-    info_capture: dict | None,
-    prix_yahoo: float,
-    df_snapshot: pd.DataFrame,
-) -> dict | None:
-  now_dt = maintenant_paris()
-  calage = st.session_state.get("calage_capture")
-  if calage is not None:
-    expire_ts = float(calage.get("expire_ts", 0.0))
-    if now_dt.timestamp() >= expire_ts:
-      st.session_state.calage_capture = None
-      calage = None
-
-  if info_capture is not None:
-    empreinte = info_capture.get("empreinte")
-    deja_actif = (
-        calage is not None
-        and calage.get("empreinte") == empreinte
-        and calage.get("symbole") == symbole
-    )
-    prix_cible = info_capture.get("prix_ocr")
-    if (
-        not deja_actif
-        and prix_cible is not None
-        and prix_yahoo > 0
-        and abs(prix_cible - prix_yahoo) / prix_yahoo < 0.15
-    ):
-      st.session_state.calage_capture = {
-          "source": "ocr",
-          "empreinte": empreinte,
-          "symbole": symbole,
-          "nom": info_capture.get("nom", "capture"),
-          "prix_capture": float(prix_cible),
-          "offset": float(prix_cible - prix_yahoo),
-          "debut_str": now_dt.strftime("%H:%M:%S"),
-          "expire_ts": now_dt.timestamp() + DUREE_CALAGE_SECONDES,
-          "df_fige": df_snapshot.copy() if df_snapshot is not None else None,
-      }
-      calage = st.session_state.calage_capture
-
-  if calage is not None and calage.get("symbole") == symbole:
-    reste = max(0, int(round(float(calage["expire_ts"]) - now_dt.timestamp())))
-    return {**calage, "reste_sec": reste, "actif": reste > 0}
-  return None
+def consommer_alignement_direct(symbole: str, prix_yahoo: float) -> dict | None:
+  """Alignement ponctuel (1 seul cycle), puis retour immédiat sur Yahoo Finance."""
+  al = st.session_state.alignement_direct.pop(symbole, None)
+  if not al or float(al.get("prix", 0.0)) <= 0:
+    return None
+  prix_cible = float(al["prix"])
+  offset = float(prix_cible - prix_yahoo) if prix_yahoo > 0 else 0.0
+  info = {
+      "prix": prix_cible,
+      "offset": offset,
+      "heure": al.get("heure", heure_paris_maintenant()),
+  }
+  st.session_state.dernier_alignement_log[symbole] = info
+  return info
 
 
 config_horizon = {
@@ -1253,7 +1222,7 @@ chiffres_choix = st.sidebar.selectbox(
 cfg_rapide = config_chiffres_rapides[chiffres_choix]
 
 captures_xtb = st.sidebar.file_uploader(
-    "Captures XTB (calage 2 min puis retour Yahoo)",
+    "Captures XTB (repère visuel / OCR)",
     type=["png", "jpg", "jpeg", "webp"],
     accept_multiple_files=True,
     key="captures_graph_xtb",
@@ -1292,55 +1261,28 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
-df_graph_apercu = charger_donnees(
-    actif_cible,
-    cfg["periode"],
-    cfg["intervalle"],
-    min_lignes=20,
-    utiliser_tick_yf=True,
-)
-
-# --- CALAGE MANUEL SIMPLE (PRIX BTC / OR UNIQUEMENT) ---
-prix_xtb_manuel = st.sidebar.number_input(
-    f"Prix XTB ({actif_cible})",
+# --- ALIGNEMENT PONCTUEL (SANS CALAGE 2 MIN) ---
+prix_direct_saisi = st.sidebar.number_input(
+    f"Prix direct ({actif_cible})",
     min_value=0.0,
     value=float(prix_brut_yahoo if prix_brut_yahoo > 0 else 0.0),
     step=0.5,
     format="%.4f" if prix_brut_yahoo < 100 else "%.2f",
-    key=f"prix_xtb_manuel_{actif_cible}",
+    key=f"prix_direct_{actif_cible}",
 )
-if st.sidebar.button("📌 Caler 2 min", width="stretch"):
-  now_dt = maintenant_paris()
-  if prix_xtb_manuel > 0:
-    st.session_state.calage_capture = {
-        "source": "manuel",
-        "empreinte": (
-            f"manuel_{actif_cible}_{prix_xtb_manuel}_{now_dt.timestamp():.0f}"
-        ),
-        "symbole": actif_cible,
-        "nom": "calage_manuel",
-        "prix_capture": float(prix_xtb_manuel),
-        "offset": (
-            float(prix_xtb_manuel - prix_brut_yahoo)
-            if prix_brut_yahoo > 0
-            else 0.0
-        ),
-        "debut_str": now_dt.strftime("%H:%M:%S"),
-        "expire_ts": now_dt.timestamp() + DUREE_CALAGE_SECONDES,
-        "df_fige": (
-            df_graph_apercu.copy() if df_graph_apercu is not None else None
-        ),
+if st.sidebar.button("🎯 Aligner sur ce prix", width="stretch"):
+  if prix_direct_saisi > 0:
+    st.session_state.alignement_direct[actif_cible] = {
+        "prix": float(prix_direct_saisi),
+        "heure": heure_paris_maintenant(),
     }
     st.rerun()
 
-calage_actif = synchroniser_calage_capture(
-    actif_cible, capture_active, prix_brut_yahoo, df_graph_apercu
-)
-if calage_actif is not None:
-  st.sidebar.success(
-      f"Calage {calage_actif.get('source', 'XTB')} actif"
-      f" ({calage_actif['reste_sec']}s) :"
-      f" {formater_prix(calage_actif['prix_capture'])}"
+log_al = st.session_state.dernier_alignement_log.get(actif_cible)
+if log_al:
+  st.sidebar.caption(
+      f"Dernier alignement ({log_al['heure']}) : "
+      f"{formater_prix(log_al['prix'])} → relais Yahoo Finance"
   )
 elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
   ecart_ocr = float(capture_active["prix_ocr"] - prix_brut_yahoo)
@@ -1350,7 +1292,8 @@ elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
   )
 
 if st.sidebar.button("🔄 Resynchroniser Yahoo"):
-  st.session_state.calage_capture = None
+  st.session_state.alignement_direct.pop(actif_cible, None)
+  st.session_state.dernier_alignement_log.pop(actif_cible, None)
   st.session_state.nonce_fetch += 1
   for k in list(st.session_state.dernier_df_valide.keys()):
     if k.startswith(f"{actif_cible}|"):
@@ -1470,44 +1413,23 @@ def calculer_actif_auto(
       hausse_b = bool(biais_j)
       aligne_journee = True
 
-  calage = synchroniser_calage_capture(
-      symbole,
-      capture_active if symbole == actif_cible else None,
-      prix_yahoo_courant,
-      df_graph,
-  )
-  photo_forcee = bool(calage and calage.get("actif"))
-  offset_calage = float(calage["offset"]) if photo_forcee else 0.0
+  alignement = consommer_alignement_direct(symbole, prix_yahoo_courant)
+  aligne_ce_cycle = alignement is not None
+  offset_align = float(alignement["offset"]) if aligne_ce_cycle else 0.0
 
-  if photo_forcee and calage.get("df_fige") is not None:
-    df_g = calage["df_fige"].copy()
-  else:
-    df_g = df_graph.copy()
-  df_c = df_calc.copy()
-
-  if photo_forcee:
+  df_g = df_base_g.copy()
+  df_c = df_base_c.copy()
+  if aligne_ce_cycle:
     for col in ["Open", "High", "Low", "Close"]:
-      df_g[col] = df_g[col] + offset_calage
-      df_c[col] = df_c[col] + offset_calage
-    idx_last = df_g.index[-1]
-    prix_cale = float(calage["prix_capture"])
-    df_g.loc[idx_last, "Close"] = prix_cale
-    df_g.loc[idx_last, "High"] = max(float(df_g.loc[idx_last, "High"]), prix_cale)
-    df_g.loc[idx_last, "Low"] = min(float(df_g.loc[idx_last, "Low"]), prix_cale)
-
-  pente_reelle = float(liq_base.get("pente_courte", 0.0))
-  calage_contradictoire = bool(
-      photo_forcee
-      and calage.get("source") != "manuel"
-      and (
-          (hausse_b and pente_reelle < 0 and offset_calage < 0)
-          or (not hausse_b and pente_reelle > 0 and offset_calage > 0)
-      )
-  )
+      df_g[col] = df_g[col] + offset_align
+      df_c[col] = df_c[col] + offset_align
+    prix_aligne = float(alignement["prix"])
+    df_g.loc[df_g.index[-1], "Close"] = prix_aligne
+    df_c.loc[df_c.index[-1], "Close"] = prix_aligne
 
   source_prix = (
-      f"Calage {calage.get('source', 'XTB')} ({calage['reste_sec']}s)"
-      if photo_forcee
+      f"Aligné direct ({alignement['heure']})"
+      if aligne_ce_cycle
       else "Yahoo Finance direct"
   )
 
@@ -1529,29 +1451,15 @@ def calculer_actif_auto(
       .average_true_range()
       .iloc[-1]
   )
-  prix_v = (
-      float(calage["prix_capture"])
-      if photo_forcee
-      else float(df_c["Close"].iloc[-1])
-  )
+  prix_v = float(alignement["prix"]) if aligne_ce_cycle else prix_yahoo_courant
   prix_g = float(df_g["Close"].iloc[-1])
   cle_mem = f"{symbole}|{cfg['intervalle']}"
-  cle_plan = (
-      f"{symbole}|{cfg['intervalle']}|calage"
-      if photo_forcee
-      else f"{symbole}|{cfg['intervalle']}|yahoo"
-  )
+  cle_plan = f"{symbole}|{cfg['intervalle']}|yahoo"
   aj = obtenir_ajustement_auto(cle_mem)
   bt_info = executer_essais_historiques(cle_mem, df_g, cfg["mult_stop"])
   liq = calculer_liquidite_et_structure(
       df_g, prix_g, atr_g, seuil_schema_pct=seuil_schema_pct
   )
-  if photo_forcee:
-    liq["figure_match"] = liq_base["figure_match"]
-    liq["schema_valide"] = liq_base["schema_valide"]
-    liq["figure_txt"] = liq_base["figure_txt"]
-    liq["structure_label"] = liq_base["structure_label"]
-    liq["structure_txt"] = liq_base["structure_txt"]
 
   ut_photo = (
       capture_active.get("ut_detectee") if capture_active is not None else None
@@ -1607,9 +1515,7 @@ def calculer_actif_auto(
       float(df_c["Low"].iloc[-3:].min()),
   )
   signal_confirme = bool(
-      signal_valide_prix
-      and not calage_contradictoire
-      and (trois_validees or liq_base["retournement_rapide"])
+      signal_valide_prix and (trois_validees or liq_base["retournement_rapide"])
   )
   risque_v = reservoir * (risque_pct / 100.0)
   risque_u = max(abs(entree_v - stop_v), 1e-9)
@@ -1617,9 +1523,7 @@ def calculer_actif_auto(
       "df": df_g,
       "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
-      "photo_appliquee": photo_forcee,
-      "calage_contradictoire": calage_contradictoire,
-      "reste_calage": int(calage["reste_sec"]) if photo_forcee else 0,
+      "aligne_ce_cycle": aligne_ce_cycle,
       "ut_photo": ut_photo or "auto",
       "source_prix": source_prix,
       "prix": prix_v,
@@ -1651,11 +1555,7 @@ def calculer_actif_auto(
           "verdict_timing": (
               "BON MOMENT D'ENTRÉE"
               if (signal_confirme and not inv_touchee and not tp1_atteint)
-              else (
-                  "ATTENDRE (CALAGE VS MARCHÉ)"
-                  if calage_contradictoire
-                  else "ATTENDRE (SL/SENS INCOHÉRENT)"
-              )
+              else "ATTENDRE (SL/SENS INCOHÉRENT)"
           ),
       },
       "bt_info": bt_info,
@@ -1785,12 +1685,6 @@ def afficher_chiffres_live() -> dict:
       f"### 📊 {p_actif['nom']} ({actif_cible}) — {formater_prix(prix_act)}"
       f" *({cible_courante['source_prix']})* | Bougie : {derniere_bougie}"
   )
-  if cible_courante.get("calage_contradictoire"):
-    st.warning(
-        f"Garde-fou : le calage XTB ({formater_prix(prix_act)}) contredit la"
-        f" pente récente Yahoo ({formater_prix(cible_courante['prix_yahoo'])})."
-        f" Le sens reste dicté par le marché réel."
-    )
   if not marche_info["ouvert"] and bloquer_si_ferme:
     st.markdown(
         f'<div class="box-closed">⛔ {marche_info["label"]}</div>',
