@@ -429,7 +429,9 @@ def profil_schema_normalise(nom_figure: str) -> np.ndarray:
         x, [0.0, 0.25, 0.5, 0.75, 1.0], [0.45, 0.72, 0.35, 0.95, 0.15]
     )
   if "Double Bottom" in nom_figure or "Triple Bottom" in nom_figure:
-    return np.interp(x, [0.0, 0.25, 0.48, 0.75, 1.0], [0.75, 0.1, 0.55, 0.12, 0.9])
+    return np.interp(
+        x, [0.0, 0.25, 0.48, 0.75, 1.0], [0.75, 0.1, 0.55, 0.12, 0.9]
+    )
   if "Inverse Head and Shoulders" in nom_figure:
     return np.interp(
         x,
@@ -444,7 +446,7 @@ def profil_schema_normalise(nom_figure: str) -> np.ndarray:
 
 
 def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
-  """Détecte un balayage SSL/BSL, un MSS/BOS, un FVG et un Order Block récents."""
+  """Détecte un balayage SSL/BSL, un MSS/BOS, un FVG et un Order Block récents[span_0](start_span)[span_0](end_span)."""
   vide = {
       "ssl_sweep": False,
       "bsl_sweep": False,
@@ -473,10 +475,18 @@ def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
   fvg = None
   for i in range(len(df) - 2, max(1, len(df) - 18), -1):
     if lows[i] > highs[i - 2]:
-      fvg = {"type": "BULL", "low": float(highs[i - 2]), "high": float(lows[i])}
+      fvg = {
+          "type": "BULL",
+          "low": float(highs[i - 2]),
+          "high": float(lows[i]),
+      }
       break
     if highs[i] < lows[i - 2]:
-      fvg = {"type": "BEAR", "low": float(highs[i]), "high": float(lows[i - 2])}
+      fvg = {
+          "type": "BEAR",
+          "low": float(highs[i]),
+          "high": float(lows[i - 2]),
+      }
       break
 
   ob = None
@@ -506,6 +516,127 @@ def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
       "ob": ob,
       "setup_ict": setup_ict,
   }
+
+
+def analyser_trendline_regles(df: pd.DataFrame) -> dict:
+  """Applique la checklist trendline : mèches, 3 touches, rejet, clôture corps[span_1](start_span)[span_1](end_span)[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)[span_4](start_span)[span_4](end_span)[span_5](start_span)[span_5](end_span)[span_6](start_span)[span_6](end_span)[span_7](start_span)[span_7](end_span)[span_8](start_span)[span_8](end_span)[span_9](start_span)[span_9](end_span)[span_10](start_span)[span_10](end_span)."""
+  vide = {
+      "valide": False,
+      "sens": 0,
+      "touches": 0,
+      "rejet_3e": False,
+      "cassure_corps": False,
+      "wick_poke": False,
+      "coupe_corps": False,
+      "x": [],
+      "y": [],
+      "resume": "Trendline indisponible",
+  }
+  if df is None or len(df) < 20:
+    return vide
+
+  fen = df.tail(45).copy()
+  highs = fen["High"].to_numpy(dtype=float)
+  lows = fen["Low"].to_numpy(dtype=float)
+  opens = fen["Open"].to_numpy(dtype=float)
+  closes = fen["Close"].to_numpy(dtype=float)
+  idx = fen.index
+
+  sw_lows = [
+      i
+      for i in range(1, len(fen) - 1)
+      if lows[i] <= lows[i - 1] and lows[i] <= lows[i + 1]
+  ]
+  sw_highs = [
+      i
+      for i in range(1, len(fen) - 1)
+      if highs[i] >= highs[i - 1] and highs[i] >= highs[i + 1]
+  ]
+
+  def _evaluer_ligne(points_idx: list[int], est_hausse: bool) -> dict:
+    if len(points_idx) < 2:
+      return {**vide, "sens": 1 if est_hausse else -1}
+    i1, i2 = points_idx[-2], points_idx[-1]
+    if i2 == i1:
+      return {**vide, "sens": 1 if est_hausse else -1}
+    y1 = float(lows[i1] if est_hausse else highs[i1])
+    y2 = float(lows[i2] if est_hausse else highs[i2])
+    pente = (y2 - y1) / float(i2 - i1)
+    xs = np.arange(len(fen), dtype=float)
+    ligne = y1 + pente * (xs - i1)
+
+    amp = max(float(np.max(highs) - np.min(lows)), 1e-9)
+    tol = max(amp * 0.015, abs(closes[-1]) * 0.0008)
+
+    if est_hausse:
+      touches = int(np.sum(np.abs(lows[:-1] - ligne[:-1]) <= tol))
+      coupe_corps = bool(
+          np.any(np.minimum(opens[:-1], closes[:-1]) < ligne[:-1] - tol * 0.5)
+      )
+      body_last = min(opens[-1], closes[-1])
+      cassure_corps = bool(body_last < ligne[-1] - tol * 0.5)
+      wick_poke = bool(
+          (not cassure_corps)
+          and (lows[-1] < ligne[-1] - tol * 0.5)
+          and (closes[-1] >= ligne[-1] - tol * 0.5)
+      )
+      corps = max(abs(closes[-1] - opens[-1]), 1e-9)
+      meche_basse = min(opens[-1], closes[-1]) - lows[-1]
+      rejet_3e = bool(
+          (abs(lows[-1] - ligne[-1]) <= tol * 1.6 or wick_poke)
+          and meche_basse >= corps * 1.3
+          and closes[-1] >= opens[-1]
+      )
+    else:
+      touches = int(np.sum(np.abs(highs[:-1] - ligne[:-1]) <= tol))
+      coupe_corps = bool(
+          np.any(np.maximum(opens[:-1], closes[:-1]) > ligne[:-1] + tol * 0.5)
+      )
+      body_last = max(opens[-1], closes[-1])
+      cassure_corps = bool(body_last > ligne[-1] + tol * 0.5)
+      wick_poke = bool(
+          (not cassure_corps)
+          and (highs[-1] > ligne[-1] + tol * 0.5)
+          and (closes[-1] <= ligne[-1] + tol * 0.5)
+      )
+      corps = max(abs(closes[-1] - opens[-1]), 1e-9)
+      meche_haute = highs[-1] - max(opens[-1], closes[-1])
+      rejet_3e = bool(
+          (abs(highs[-1] - ligne[-1]) <= tol * 1.6 or wick_poke)
+          and meche_haute >= corps * 1.3
+          and closes[-1] <= opens[-1]
+      )
+
+    valide = (touches >= 3) and (not coupe_corps)
+    if cassure_corps:
+      etat = "Cassure corps confirmée"
+    elif wick_poke:
+      etat = "Wick poke (pas de cassure)"
+    elif rejet_3e and touches >= 3:
+      etat = "Rejet 3e touche validé"
+    elif touches == 2:
+      etat = "2 touches (en attente 3e)"
+    else:
+      etat = f"{touches} touche(s)"
+
+    return {
+        "valide": valide,
+        "sens": 1 if est_hausse else -1,
+        "touches": touches,
+        "rejet_3e": rejet_3e,
+        "cassure_corps": cassure_corps,
+        "wick_poke": wick_poke,
+        "coupe_corps": coupe_corps,
+        "x": list(idx),
+        "y": [float(v) for v in ligne],
+        "resume": f"{'Hausse' if est_hausse else 'Baisse'} — {etat}",
+    }
+
+  res_h = _evaluer_ligne(sw_lows, True)
+  res_b = _evaluer_ligne(sw_highs, False)
+  if res_h["touches"] >= res_b["touches"]:
+    return res_h
+  return res_b
 
 
 def _dessiner_fleche(
@@ -568,7 +699,7 @@ def trancher_verdict_unique(cible: dict, spread_val: float = 0.0) -> dict:
 
   raisons = []
   if not cible.get("signal_confirme"):
-    raisons.append("confirmation 3 bougies / ICT / retournement absente")
+    raisons.append("confirmation 3 bougies / ICT / trendline absente")
   if not t_info.get("bon_moment"):
     raisons.append("timing non prêt")
   if not spread_ok:
@@ -605,7 +736,9 @@ def annoter_capture_xtb(
   verdict_short = (
       plan_visuel.get("verdict_short")
       if plan_visuel and plan_visuel.get("verdict_short")
-      else ("ACHETER" if biais == 1 else ("VENDRE" if biais == -1 else "ATTENDRE"))
+      else (
+          "ACHETER" if biais == 1 else ("VENDRE" if biais == -1 else "ATTENDRE")
+      )
   )
 
   if verdict_short in ("ACHETER", "GAGNÉ"):
@@ -1024,7 +1157,12 @@ def calculer_vwap_serie(df: pd.DataFrame, fenetre: int = 24) -> pd.Series:
 
 def calculer_zone_fib_equilibre(df: pd.DataFrame, prix_act: float) -> dict:
   if df is None or len(df) < 10:
-    return {"eq_50": prix_act, "fib_618": prix_act * 0.995, "ote_low": prix_act * 0.99, "ote_high": prix_act * 0.996}
+    return {
+        "eq_50": prix_act,
+        "fib_618": prix_act * 0.995,
+        "ote_low": prix_act * 0.99,
+        "ote_high": prix_act * 0.996,
+    }
   fen = df.tail(min(len(df), 60))
   swing_low, swing_high = float(fen["Low"].min()), float(fen["High"].max())
   amp = max(swing_high - swing_low, 1e-9)
@@ -1475,7 +1613,9 @@ spread_points = st.sidebar.number_input(
     value=141.5 if categorie_actif(actif_cible) == "crypto" else 0.5,
     key=f"spread_{actif_cible}",
 )
-afficher_zones_smc = st.sidebar.checkbox("Afficher zones SMC / Fib / ICT", value=True)
+afficher_zones_smc = st.sidebar.checkbox(
+    "Afficher zones SMC / Fib / ICT", value=True
+)
 afficher_schema_ref = st.sidebar.checkbox(
     "Tracer le schéma de référence", value=True
 )
@@ -1591,6 +1731,7 @@ def calculer_actif_auto(
       df_g, prix_g, atr_g, seuil_schema_pct=seuil_schema_pct
   )
   ict = detecter_setup_ict_smc(df_g)
+  tl = analyser_trendline_regles(df_g)
   journee_info = analyser_journee_1d(symbole)
 
   hausse_b, bougies_val, trois_val = evaluer_3_bougies_persistant(
@@ -1669,9 +1810,20 @@ def calculer_actif_auto(
   ict_valide = (ict["ssl_sweep"] and hausse_b) or (
       ict["bsl_sweep"] and not hausse_b
   )
+  tl_aligne = ((tl["sens"] == 1) and hausse_b) or (
+      (tl["sens"] == -1) and not hausse_b
+  )
+  tl_valide = bool(
+      tl["valide"] and tl_aligne and (tl["rejet_3e"] or tl["cassure_corps"])
+  )
   signal_confirme = bool(
       signal_valide_prix
-      and (trois_validees or liq["retournement_rapide"] or ict_valide)
+      and (
+          trois_validees
+          or liq["retournement_rapide"]
+          or ict_valide
+          or tl_valide
+      )
   )
   risque_v = reservoir * (risque_pct / 100.0)
   risque_u = max(abs(entree_v - stop_v), 1e-9)
@@ -1704,6 +1856,7 @@ def calculer_actif_auto(
       "trois_validees": trois_validees,
       "liq": liq,
       "ict": ict,
+      "trendline": tl,
       "suivi_virtuel": suivi_virtuel,
       "timing_info": {
           "bon_moment": bool(
@@ -1804,6 +1957,7 @@ def afficher_chiffres_live() -> dict:
   j_info = cible_courante["journee_info"]
   liq_info = cible_courante["liq"]
   ict_info = cible_courante["ict"]
+  tl_info = cible_courante["trendline"]
   prix_act = cible_courante["prix"]
   sv = cible_courante["suivi_virtuel"]
   bt_info = cible_courante["bt_info"]
@@ -1831,7 +1985,8 @@ def afficher_chiffres_live() -> dict:
       f'<div class="{classe_timing}">⏱️ <b>Timing :</b>'
       f" {t_info['verdict_timing']} | 🧪 <b>Essais ({bt_info['essais']}) :</b>"
       f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% | 🧠"
-      f" <b>ICT :</b> {ict_info['setup_ict']}</div>",
+      f" <b>ICT :</b> {ict_info['setup_ict']} | 📐 <b>Trendline :</b>"
+      f" {tl_info['resume']}</div>",
       unsafe_allow_html=True,
   )
   st.markdown(
@@ -1926,6 +2081,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
 
   liq_info = cible_courante["liq"]
   ict_info = cible_courante["ict"]
+  tl_info = cible_courante["trendline"]
   fig_match = liq_info["figure_match"]
   schema_valide = bool(liq_info.get("schema_valide", False))
   fig_nom = (
@@ -1957,7 +2113,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       f" <b>{formater_prix(tp1_auto)}</b> | TP2:"
       f" <b>{formater_prix(tp2_auto)}</b> | TP3:"
       f" <b>{formater_prix(tp3_auto)}</b> | ICT:"
-      f" <b>{ict_info['setup_ict']}</b></span></div>",
+      f" <b>{ict_info['setup_ict']}</b> | Trendline:"
+      f" <b>{tl_info['resume']}</b></span></div>",
       unsafe_allow_html=True,
   )
 
@@ -1967,7 +2124,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       shared_xaxes=True,
       vertical_spacing=0.09,
       row_heights=[0.76, 0.24],
-      subplot_titles=("Prix, Effets SMC/ICT & Niveaux", "RSI (14)"),
+      subplot_titles=("Prix, Effets SMC/ICT/Trendline & Niveaux", "RSI (14)"),
   )
 
   fig.add_trace(
@@ -2034,6 +2191,26 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           y1=ob["high"],
           fillcolor=c_ob,
           line=dict(width=1, color="#38bdf8"),
+          row=1,
+          col=1,
+      )
+
+  if tl_info.get("x") and tl_info.get("y"):
+    map_tl = dict(zip(tl_info["x"], tl_info["y"]))
+    tl_y_vis = [map_tl.get(dt_i) for dt_i in df_cible.index]
+    if any(v is not None for v in tl_y_vis):
+      fig.add_trace(
+          go.Scatter(
+              x=df_cible.index,
+              y=tl_y_vis,
+              mode="lines",
+              name=f"Trendline ({tl_info['touches']} touches)",
+              line=dict(
+                  color="#38bdf8" if tl_info["valide"] else "#f59e0b",
+                  width=2.0 if tl_info["valide"] else 1.3,
+                  dash="dash" if tl_info["valide"] else "dot",
+              ),
+          ),
           row=1,
           col=1,
       )
@@ -2368,6 +2545,7 @@ def afficher_lexique_sigles() -> None:
             <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
             <tr><td><b>SSL / BSL</b></td><td>Liquidité basse / haute</td></tr>
             <tr><td><b>FVG / OB</b></td><td>Fair Value Gap / Order Block (ICT/SMC)</td></tr>
+            <tr><td><b>Trendline 3 touches</b></td><td>Ligne sur mèches validée au 3e rejet ou clôture corps</td></tr>
           </tbody>
         </table>
         """,
