@@ -151,7 +151,7 @@ def charger_memoire_disque() -> dict:
         return data
     except Exception:
       pass
-  return {"ajustements_auto": {}, "journal_virtuel": []}
+  return {"ajustements_auto": {}, "journal_virtuel": [], "calages_yahoo": {}}
 
 
 def sauvegarder_memoire_disque() -> None:
@@ -159,6 +159,7 @@ def sauvegarder_memoire_disque() -> None:
     payload = {
         "ajustements_auto": st.session_state.get("ajustements_auto", {}),
         "journal_virtuel": st.session_state.get("journal_virtuel", [])[:60],
+        "calages_yahoo": st.session_state.get("alignement_direct", {}),
     }
     FICHIER_MEMOIRE.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -187,8 +188,8 @@ for cle_init, val_init in [
     ("ajustements_auto", memoire_init.get("ajustements_auto", {})),
     ("backtest_cache", {}),
     ("nonce_fetch", 0),
-    ("alignement_direct", {}),
-    ("dernier_alignement_log", {}),
+    ("alignement_direct", memoire_init.get("calages_yahoo", {})),
+    ("dernier_alignement_log", memoire_init.get("calages_yahoo", {})),
 ]:
   if cle_init not in st.session_state:
     st.session_state[cle_init] = val_init
@@ -1157,20 +1158,24 @@ def mettre_a_jour_trade_virtuel(
   return {**tv, **aj}
 
 
-def consommer_alignement_direct(symbole: str, prix_yahoo: float) -> dict | None:
-  """Alignement ponctuel : applique le prix saisi une fois, puis le retire pour le cycle suivant."""
-  al = st.session_state.alignement_direct.pop(symbole, None)
-  if not al or float(al.get("prix", 0.0)) <= 0:
+def obtenir_calage_yahoo(symbole: str, prix_yahoo: float) -> dict | None:
+  """Calage persistant (offset mémorisé) : Yahoo continue le direct décalé sur le prix saisi."""
+  cal = st.session_state.alignement_direct.get(symbole)
+  if not cal:
     return None
-  prix_cible = float(al["prix"])
-  offset = float(prix_cible - prix_yahoo) if prix_yahoo > 0 else 0.0
-  info = {
-      "prix": prix_cible,
+  offset = float(cal.get("offset", 0.0))
+  prix_saisi = float(cal.get("prix", 0.0))
+  if offset == 0.0 and prix_saisi <= 0.0:
+    return None
+  prix_ajuste = (
+      float(prix_yahoo + offset) if prix_yahoo > 0.0 else prix_saisi
+  )
+  return {
+      "prix": prix_ajuste,
+      "prix_saisi": prix_saisi,
       "offset": offset,
-      "heure": al.get("heure", heure_paris_maintenant()),
+      "heure": cal.get("heure", heure_paris_maintenant()),
   }
-  st.session_state.dernier_alignement_log[symbole] = info
-  return info
 
 
 config_horizon = {
@@ -1260,27 +1265,51 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
-# --- ALIGNEMENT PONCTUEL (RETOUR AU COMPORTEMENT PRÉCÉDENT) ---
+# --- CALAGE PERSISTANT SUR PRIX RÉEL + RELAIS YAHOO ---
+cal_courant = st.session_state.alignement_direct.get(actif_cible)
+valeur_defaut_input = (
+    float(prix_brut_yahoo + float(cal_courant.get("offset", 0.0)))
+    if (cal_courant and prix_brut_yahoo > 0.0)
+    else float(prix_brut_yahoo if prix_brut_yahoo > 0.0 else 0.0)
+)
 prix_direct_saisi = st.sidebar.number_input(
-    f"Prix direct ({actif_cible})",
+    f"Prix réel ({actif_cible})",
     min_value=0.0,
-    value=float(prix_brut_yahoo if prix_brut_yahoo > 0 else 0.0),
+    value=valeur_defaut_input,
     step=0.5,
     format="%.4f" if prix_brut_yahoo < 100 else "%.2f",
     key=f"prix_direct_{actif_cible}",
 )
-if st.sidebar.button("🎯 Aligner", width="stretch"):
-  if prix_direct_saisi > 0:
-    st.session_state.alignement_direct[actif_cible] = {
+col_al1, col_al2 = st.sidebar.columns(2)
+if col_al1.button("🎯 Caler", width="stretch"):
+  if prix_direct_saisi > 0 and prix_brut_yahoo > 0:
+    offset_calc = float(prix_direct_saisi - prix_brut_yahoo)
+    info_cal = {
         "prix": float(prix_direct_saisi),
+        "offset": offset_calc,
         "heure": heure_paris_maintenant(),
     }
+    st.session_state.alignement_direct[actif_cible] = info_cal
+    st.session_state.dernier_alignement_log[actif_cible] = info_cal
+    st.session_state.dernier_calcul_actif.pop(actif_cible, None)
+    sauvegarder_memoire_disque()
     st.rerun()
 
-log_al = st.session_state.dernier_alignement_log.get(actif_cible)
-if log_al:
+if col_al2.button("🔄 Yahoo brut", width="stretch"):
+  st.session_state.alignement_direct.pop(actif_cible, None)
+  st.session_state.dernier_alignement_log.pop(actif_cible, None)
+  st.session_state.nonce_fetch += 1
+  for k in list(st.session_state.dernier_df_valide.keys()):
+    if k.startswith(f"{actif_cible}|"):
+      st.session_state.dernier_df_valide.pop(k, None)
+  sauvegarder_memoire_disque()
+  st.rerun()
+
+cal_actif = st.session_state.alignement_direct.get(actif_cible)
+if cal_actif:
   st.sidebar.caption(
-      f"Aligné ({log_al['heure']}) : {formater_prix(log_al['prix'])} → Yahoo"
+      f"Calé ({cal_actif['heure']}) : offset {cal_actif['offset']:+.2f} "
+      "sur flux Yahoo"
   )
 elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
   ecart_ocr = float(capture_active["prix_ocr"] - prix_brut_yahoo)
@@ -1288,15 +1317,6 @@ elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
       f"OCR capture : {formater_prix(capture_active['prix_ocr'])} "
       f"(écart {ecart_ocr:+.2f} vs Yahoo)"
   )
-
-if st.sidebar.button("🔄 Resynchroniser Yahoo"):
-  st.session_state.alignement_direct.pop(actif_cible, None)
-  st.session_state.dernier_alignement_log.pop(actif_cible, None)
-  st.session_state.nonce_fetch += 1
-  for k in list(st.session_state.dernier_df_valide.keys()):
-    if k.startswith(f"{actif_cible}|"):
-      st.session_state.dernier_df_valide.pop(k, None)
-  st.rerun()
 
 spread_points = st.sidebar.number_input(
     "Écart estimé",
@@ -1411,23 +1431,20 @@ def calculer_actif_auto(
       hausse_b = bool(biais_j)
       aligne_journee = True
 
-  alignement = consommer_alignement_direct(symbole, prix_yahoo_courant)
-  aligne_ce_cycle = alignement is not None
-  offset_align = float(alignement["offset"]) if aligne_ce_cycle else 0.0
+  calage = obtenir_calage_yahoo(symbole, prix_yahoo_courant)
+  calage_actif = calage is not None
+  offset_align = float(calage["offset"]) if calage_actif else 0.0
 
   df_g = df_base_g.copy()
   df_c = df_base_c.copy()
-  if aligne_ce_cycle:
+  if calage_actif:
     for col in ["Open", "High", "Low", "Close"]:
       df_g[col] = df_g[col] + offset_align
       df_c[col] = df_c[col] + offset_align
-    prix_aligne = float(alignement["prix"])
-    df_g.loc[df_g.index[-1], "Close"] = prix_aligne
-    df_c.loc[df_c.index[-1], "Close"] = prix_aligne
 
   source_prix = (
-      f"Aligné ({alignement['heure']})"
-      if aligne_ce_cycle
+      f"Yahoo + offset {offset_align:+.2f}"
+      if calage_actif
       else "Yahoo Finance direct"
   )
 
@@ -1449,7 +1466,7 @@ def calculer_actif_auto(
       .average_true_range()
       .iloc[-1]
   )
-  prix_v = float(alignement["prix"]) if aligne_ce_cycle else prix_yahoo_courant
+  prix_v = float(df_c["Close"].iloc[-1])
   prix_g = float(df_g["Close"].iloc[-1])
   cle_mem = f"{symbole}|{cfg['intervalle']}"
   cle_plan = f"{symbole}|{cfg['intervalle']}|yahoo"
@@ -1521,7 +1538,7 @@ def calculer_actif_auto(
       "df": df_g,
       "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
-      "aligne_ce_cycle": aligne_ce_cycle,
+      "calage_actif": calage_actif,
       "ut_photo": ut_photo or "auto",
       "source_prix": source_prix,
       "prix": prix_v,
