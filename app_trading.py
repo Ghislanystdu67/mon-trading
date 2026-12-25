@@ -1158,8 +1158,8 @@ def mettre_a_jour_trade_virtuel(
 
 
 def consommer_alignement_direct(symbole: str, prix_yahoo: float) -> dict | None:
-  """Applique l'alignement direct sur le cycle en cours, puis le retire pour le cycle suivant."""
-  al = st.session_state.alignement_direct.get(symbole)
+  """Alignement ponctuel : applique le prix saisi une fois, puis le retire pour le cycle suivant."""
+  al = st.session_state.alignement_direct.pop(symbole, None)
   if not al or float(al.get("prix", 0.0)) <= 0:
     return None
   prix_cible = float(al["prix"])
@@ -1170,11 +1170,6 @@ def consommer_alignement_direct(symbole: str, prix_yahoo: float) -> dict | None:
       "heure": al.get("heure", heure_paris_maintenant()),
   }
   st.session_state.dernier_alignement_log[symbole] = info
-  restants = int(al.get("cycles_restants", 1)) - 1
-  if restants <= 0:
-    st.session_state.alignement_direct.pop(symbole, None)
-  else:
-    al["cycles_restants"] = restants
   return info
 
 
@@ -1265,7 +1260,7 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
-# --- ALIGNEMENT PONCTUEL (1 CYCLE, PUIS RELAIS YAHOO FINANCE) ---
+# --- ALIGNEMENT PONCTUEL (RETOUR AU COMPORTEMENT PRÉCÉDENT) ---
 prix_direct_saisi = st.sidebar.number_input(
     f"Prix direct ({actif_cible})",
     min_value=0.0,
@@ -1274,20 +1269,18 @@ prix_direct_saisi = st.sidebar.number_input(
     format="%.4f" if prix_brut_yahoo < 100 else "%.2f",
     key=f"prix_direct_{actif_cible}",
 )
-if st.sidebar.button("🎯 Aligner sur ce prix", width="stretch"):
+if st.sidebar.button("🎯 Aligner", width="stretch"):
   if prix_direct_saisi > 0:
     st.session_state.alignement_direct[actif_cible] = {
         "prix": float(prix_direct_saisi),
         "heure": heure_paris_maintenant(),
-        "cycles_restants": 1,
     }
     st.rerun()
 
 log_al = st.session_state.dernier_alignement_log.get(actif_cible)
 if log_al:
   st.sidebar.caption(
-      f"Aligné ({log_al['heure']}) : "
-      f"{formater_prix(log_al['prix'])} → relais Yahoo Finance"
+      f"Aligné ({log_al['heure']}) : {formater_prix(log_al['prix'])} → Yahoo"
   )
 elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
   ecart_ocr = float(capture_active["prix_ocr"] - prix_brut_yahoo)
@@ -1433,7 +1426,7 @@ def calculer_actif_auto(
     df_c.loc[df_c.index[-1], "Close"] = prix_aligne
 
   source_prix = (
-      f"Aligné direct ({alignement['heure']})"
+      f"Aligné ({alignement['heure']})"
       if aligne_ce_cycle
       else "Yahoo Finance direct"
   )
