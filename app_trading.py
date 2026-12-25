@@ -1178,6 +1178,23 @@ def obtenir_calage_yahoo(symbole: str, prix_yahoo: float) -> dict | None:
   }
 
 
+def _appliquer_calage_auto(
+    symbole: str, prix_saisi: float, prix_yahoo: float
+) -> None:
+  if prix_saisi <= 0.0 or prix_yahoo <= 0.0:
+    return
+  offset_calc = float(prix_saisi - prix_yahoo)
+  info_cal = {
+      "prix": float(prix_saisi),
+      "offset": offset_calc,
+      "heure": heure_paris_maintenant(),
+  }
+  st.session_state.alignement_direct[symbole] = info_cal
+  st.session_state.dernier_alignement_log[symbole] = info_cal
+  st.session_state.dernier_calcul_actif.pop(symbole, None)
+  sauvegarder_memoire_disque()
+
+
 config_horizon = {
     "5m (scalp XTB)": {"periode": "5d", "intervalle": "5m", "mult_stop": 1.00},
     "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 1.05},
@@ -1265,51 +1282,43 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
-# --- CALAGE PERSISTANT SUR PRIX RÉEL + RELAIS YAHOO ---
+# --- CALAGE AUTOMATIQUE SUR PRIX RÉEL + RELAIS YAHOO (SANS BOUTON RESET) ---
+cle_input_prix = f"prix_direct_{actif_cible}"
+cle_last_saisi = f"_last_prix_saisi_{actif_cible}"
 cal_courant = st.session_state.alignement_direct.get(actif_cible)
-valeur_defaut_input = (
+prix_attendu = (
     float(prix_brut_yahoo + float(cal_courant.get("offset", 0.0)))
     if (cal_courant and prix_brut_yahoo > 0.0)
     else float(prix_brut_yahoo if prix_brut_yahoo > 0.0 else 0.0)
 )
+if cle_input_prix not in st.session_state:
+  st.session_state[cle_input_prix] = prix_attendu
+
 prix_direct_saisi = st.sidebar.number_input(
     f"Prix réel ({actif_cible})",
     min_value=0.0,
-    value=valeur_defaut_input,
     step=0.5,
     format="%.4f" if prix_brut_yahoo < 100 else "%.2f",
-    key=f"prix_direct_{actif_cible}",
+    key=cle_input_prix,
 )
-col_al1, col_al2 = st.sidebar.columns(2)
-if col_al1.button("🎯 Caler", width="stretch"):
-  if prix_direct_saisi > 0 and prix_brut_yahoo > 0:
-    offset_calc = float(prix_direct_saisi - prix_brut_yahoo)
-    info_cal = {
-        "prix": float(prix_direct_saisi),
-        "offset": offset_calc,
-        "heure": heure_paris_maintenant(),
-    }
-    st.session_state.alignement_direct[actif_cible] = info_cal
-    st.session_state.dernier_alignement_log[actif_cible] = info_cal
-    st.session_state.dernier_calcul_actif.pop(actif_cible, None)
-    sauvegarder_memoire_disque()
-    st.rerun()
 
-if col_al2.button("🔄 Yahoo brut", width="stretch"):
-  st.session_state.alignement_direct.pop(actif_cible, None)
-  st.session_state.dernier_alignement_log.pop(actif_cible, None)
-  st.session_state.nonce_fetch += 1
-  for k in list(st.session_state.dernier_df_valide.keys()):
-    if k.startswith(f"{actif_cible}|"):
-      st.session_state.dernier_df_valide.pop(k, None)
-  sauvegarder_memoire_disque()
+dernier_saisi = st.session_state.get(cle_last_saisi)
+tolerance = max(0.01, abs(prix_attendu) * 1e-5)
+if (
+    prix_direct_saisi > 0.0
+    and prix_brut_yahoo > 0.0
+    and abs(float(prix_direct_saisi) - prix_attendu) > tolerance
+    and float(prix_direct_saisi) != dernier_saisi
+):
+  st.session_state[cle_last_saisi] = float(prix_direct_saisi)
+  _appliquer_calage_auto(actif_cible, float(prix_direct_saisi), prix_brut_yahoo)
   st.rerun()
 
 cal_actif = st.session_state.alignement_direct.get(actif_cible)
 if cal_actif:
   st.sidebar.caption(
-      f"Calé ({cal_actif['heure']}) : offset {cal_actif['offset']:+.2f} "
-      "sur flux Yahoo"
+      f"Auto-calé ({cal_actif['heure']}) : offset {cal_actif['offset']:+.2f} "
+      "→ relais Yahoo"
   )
 elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
   ecart_ocr = float(capture_active["prix_ocr"] - prix_brut_yahoo)
