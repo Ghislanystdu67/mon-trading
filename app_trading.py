@@ -648,7 +648,6 @@ def analyser_capture_locale(
     plan_visuel: dict | None = None,
     prix_ref: float = 0.0,
 ) -> dict | None:
-  """Extrait l'UT et le prix OCR de la capture sans jamais voter sur le sens."""
   if fichier_img is None:
     return None
   nom_fich = getattr(fichier_img, "name", "")
@@ -1159,8 +1158,8 @@ def mettre_a_jour_trade_virtuel(
 
 
 def consommer_alignement_direct(symbole: str, prix_yahoo: float) -> dict | None:
-  """Alignement ponctuel (1 seul cycle), puis retour immédiat sur Yahoo Finance."""
-  al = st.session_state.alignement_direct.pop(symbole, None)
+  """Applique l'alignement direct sur le cycle en cours, puis le retire pour le cycle suivant."""
+  al = st.session_state.alignement_direct.get(symbole)
   if not al or float(al.get("prix", 0.0)) <= 0:
     return None
   prix_cible = float(al["prix"])
@@ -1171,6 +1170,11 @@ def consommer_alignement_direct(symbole: str, prix_yahoo: float) -> dict | None:
       "heure": al.get("heure", heure_paris_maintenant()),
   }
   st.session_state.dernier_alignement_log[symbole] = info
+  restants = int(al.get("cycles_restants", 1)) - 1
+  if restants <= 0:
+    st.session_state.alignement_direct.pop(symbole, None)
+  else:
+    al["cycles_restants"] = restants
   return info
 
 
@@ -1261,7 +1265,7 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
-# --- ALIGNEMENT PONCTUEL (SANS CALAGE 2 MIN) ---
+# --- ALIGNEMENT PONCTUEL (1 CYCLE, PUIS RELAIS YAHOO FINANCE) ---
 prix_direct_saisi = st.sidebar.number_input(
     f"Prix direct ({actif_cible})",
     min_value=0.0,
@@ -1275,13 +1279,14 @@ if st.sidebar.button("🎯 Aligner sur ce prix", width="stretch"):
     st.session_state.alignement_direct[actif_cible] = {
         "prix": float(prix_direct_saisi),
         "heure": heure_paris_maintenant(),
+        "cycles_restants": 1,
     }
     st.rerun()
 
 log_al = st.session_state.dernier_alignement_log.get(actif_cible)
 if log_al:
   st.sidebar.caption(
-      f"Dernier alignement ({log_al['heure']}) : "
+      f"Aligné ({log_al['heure']}) : "
       f"{formater_prix(log_al['prix'])} → relais Yahoo Finance"
   )
 elif capture_active and capture_active.get("prix_ocr") and prix_brut_yahoo > 0:
