@@ -978,6 +978,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     tp3_v = tp2_v + pas if hausse_b else max(0.0001, tp2_v - pas)
     stop_v = max(0.0001, entree_v - dist_s) if hausse_b else entree_v + dist_s
 
+  sortie_v = tp3_v
   signal_valide_prix = (stop_v < prix_v) if hausse_b else (stop_v > prix_v)
   signal_confirme = bool(
       signal_valide_prix
@@ -996,7 +997,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
   tp1_atteint = ((prix_v >= tp1_v) if hausse_b else (prix_v <= tp1_v)) and plan_ex is not None
   tp3_franchi = ((prix_v >= tp3_v) if hausse_b else (prix_v <= tp3_v)) and plan_ex is not None
   inv_touchee = ((prix_v <= stop_v) if hausse_b else (prix_v >= stop_v)) and plan_ex is not None
-  st.session_state.plans_actifs[cle_plan] = {"est_hausse": hausse_b, "entree": entree_v, "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "stop": stop_v}
+  st.session_state.plans_actifs[cle_plan] = {"est_hausse": hausse_b, "entree": entree_v, "sortie": sortie_v, "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "stop": stop_v}
 
   suivi_virtuel = mettre_a_jour_trade_virtuel(cle_plan, cle_mem, symbole, cfg["intervalle"], hausse_b, entree_v, stop_v, tp1_v, tp2_v, tp3_v, prix_v, float(df_c["High"].iloc[-3:].max()), float(df_c["Low"].iloc[-3:].min()))
   risque_v = reservoir * (risque_pct / 100.0)
@@ -1007,7 +1008,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
       "source_prix": f"Yahoo + offset {offset:+.2f}" if offset != 0.0 else "Yahoo Finance direct",
       "prix": prix_v, "prix_yahoo": prix_yahoo_courant,
-      "entree": entree_v, "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "stop": stop_v,
+      "entree": entree_v, "sortie": sortie_v, "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "stop": stop_v,
       "qte": risque_v / risque_u, "risque_eur": risque_v,
       "gain_eur": risque_v * (max(0.0, abs(tp1_v - entree_v) - spread_val) / risque_u),
       "est_hausse": hausse_b, "signal_confirme": signal_confirme, "signal_valide_prix": signal_valide_prix,
@@ -1049,7 +1050,7 @@ def afficher_chiffres_live() -> dict:
   st.markdown(f'<div class="box-dual">🗓️ <b>1j :</b> {cible["journee_info"]["sens_txt"]} | ⏱️ <b>{horizon_choix} :</b> {cible["alignement_txt"]} | 🤖 <b>Bilan :</b> {sv["wins"]}G / {sv["losses"]}P ({sv["statut"]})</div>', unsafe_allow_html=True)
 
   tag = '<span class="tag-up">▲ ACHETER</span>' if v_info["short"] == "ACHETER" else ('<span class="tag-down">▼ VENDRE</span>' if v_info["short"] == "VENDRE" else f'<span class="tag-wait">◆ {v_info["verdict"]}</span>')
-  st.markdown(f'<div class="box-signal">{tag} <b>{v_info["raison"]}</b> • <span style="color:#94a3b8;">{liq["structure_txt"]}</span><div class="chips"><div class="chip">🎯 <b>Entrée :</b> {formater_prix(cible["entree"])}</div><div class="chip">🛑 <b>Stop :</b> {formater_prix(cible["stop"])}</div><div class="chip">🎯 <b>TP1 :</b> {formater_prix(cible["tp1"])}</div><div class="chip">🔁 <b>TP2 :</b> {formater_prix(cible["tp2"])}</div><div class="chip">⚡ <b>TP3 :</b> {formater_prix(cible["tp3"])}</div><div class="chip">⚖️ <b>VWAP :</b> {formater_prix(liq["vwap"])}</div></div></div>', unsafe_allow_html=True)
+  st.markdown(f'<div class="box-signal">{tag} <b>{v_info["raison"]}</b> • <span style="color:#94a3b8;">{liq["structure_txt"]}</span><div class="chips"><div class="chip">⚖️ <b>VWAP :</b> {formater_prix(liq["vwap"])}</div><div class="chip">📊 <b>Structure :</b> {liq["structure_label"]}</div></div></div>', unsafe_allow_html=True)
 
   bsl_html = " | ".join(formater_statut_bsl(x, prix_act, liq["haut_recent"]) for x in liq["bsl"])
   ssl_html = " | ".join(formater_statut_ssl(x, prix_act, liq["bas_recent"]) for x in liq["ssl"])
@@ -1096,8 +1097,26 @@ def afficher_graphique_seul(cible: dict) -> None:
     st.session_state.zoom_reset_seq += 1
     st.rerun()
 
-  liq, smc_vid = cible["liq"], cible["smc_video"]
+  liq, smc_vid, v_info = cible["liq"], cible["smc_video"], cible["verdict_info"]
   fig_match = liq["figure_match"]
+  couleur_v = v_info["couleur"]
+
+  # Bandeau juste au-dessus du graphique : Entrée / Sortie / Stop / TP1 / TP2 / TP3
+  st.markdown(
+      f'<div class="box-chart-hdr">'
+      f'<b>{actif_cible} ({cfg["intervalle"]})</b> • '
+      f'<span style="color:{couleur_v};font-weight:700;">VERDICT : {v_info["verdict"]}</span>'
+      f'<div class="chips">'
+      f'<div class="chip">🎯 <b>Entrée :</b> {formater_prix(cible["entree"])}</div>'
+      f'<div class="chip">🚪 <b>Sortie :</b> {formater_prix(cible["sortie"])}</div>'
+      f'<div class="chip">🛑 <b>Stop :</b> {formater_prix(cible["stop"])}</div>'
+      f'<div class="chip">🎯 <b>TP1 :</b> {formater_prix(cible["tp1"])}</div>'
+      f'<div class="chip">🔁 <b>TP2 :</b> {formater_prix(cible["tp2"])}</div>'
+      f'<div class="chip">⚡ <b>TP3 :</b> {formater_prix(cible["tp3"])}</div>'
+      f'</div></div>',
+      unsafe_allow_html=True,
+  )
+
   fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09, row_heights=[0.76, 0.24], subplot_titles=("Prix, SMC & Niveaux", "RSI (14)"))
   fig.add_trace(go.Candlestick(x=df_cible.index, open=df_cible["Open"], high=df_cible["High"], low=df_cible["Low"], close=df_cible["Close"], name="Prix", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")), row=1, col=1)
   if afficher_zones_smc:
