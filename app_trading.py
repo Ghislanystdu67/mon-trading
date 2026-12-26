@@ -88,32 +88,115 @@ except ModuleNotFoundError:
 PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
 
-CATALOGUE_FIGURES = [
-    {"nom": "Head and Shoulders (Bearish)", "sens": -1, "famille": "Retournement"},
-    {"nom": "Inverse Head and Shoulders (Bullish)", "sens": 1, "famille": "Retournement"},
-    {"nom": "Double Top (Bearish)", "sens": -1, "famille": "Retournement"},
-    {"nom": "Double Bottom (Bullish)", "sens": 1, "famille": "Retournement"},
-    {"nom": "Triple Top (Bearish)", "sens": -1, "famille": "Retournement"},
-    {"nom": "Triple Bottom (Bullish)", "sens": 1, "famille": "Retournement"},
-    {"nom": "Ascending Triangle (Bullish)", "sens": 1, "famille": "Continuation"},
-    {"nom": "Descending Triangle (Bearish)", "sens": -1, "famille": "Continuation"},
-    {"nom": "Symmetrical Triangle (Breakout)", "sens": 0, "famille": "Cassure"},
-    {"nom": "Rising Wedge (Bearish)", "sens": -1, "famille": "Biseau"},
-    {"nom": "Falling Wedge (Bullish)", "sens": 1, "famille": "Biseau"},
-    {"nom": "Bullish Flag (Continuation)", "sens": 1, "famille": "Continuation"},
-    {"nom": "Bearish Flag (Continuation)", "sens": -1, "famille": "Continuation"},
-    {"nom": "Bullish Pennant (Continuation)", "sens": 1, "famille": "Continuation"},
-    {"nom": "Bearish Pennant (Continuation)", "sens": -1, "famille": "Continuation"},
-    {"nom": "Cup and Handle (Bullish)", "sens": 1, "famille": "Continuation"},
-    {"nom": "Inverted Cup and Handle (Bearish)", "sens": -1, "famille": "Continuation"},
-    {"nom": "Rectangle (Continuation)", "sens": 0, "famille": "Range"},
-    {"nom": "Rounding Bottom (Bullish)", "sens": 1, "famille": "Retournement"},
-    {"nom": "Rounding Top (Bearish)", "sens": -1, "famille": "Retournement"},
-    {"nom": "Diamond Top (Bearish)", "sens": -1, "famille": "Retournement"},
-    {"nom": "Diamond Bottom (Bullish)", "sens": 1, "famille": "Retournement"},
-    {"nom": "Broadening Wedge (Volatile)", "sens": 0, "famille": "Volatilité"},
-    {"nom": "Megaphone (Expanding)", "sens": 0, "famille": "Volatilité"},
-    {"nom": "Channel (Continuation)", "sens": 0, "famille": "Canal"},
+FIGURES_CHEATSHEET_16 = [
+    {
+        "nom": "Ascending Triangle",
+        "sens": 1,
+        "famille": "Bullish Continuation",
+        "regle": "Cassure résistance haute → Entry / SL sous dernier creux",
+    },
+    {
+        "nom": "Bullish Wedge",
+        "sens": 1,
+        "famille": "Bullish Continuation",
+        "regle": "Cassure biseau haut → Entry / SL sous creux",
+    },
+    {
+        "nom": "Bullish Flag",
+        "sens": 1,
+        "famille": "Bullish Continuation",
+        "regle": "Cassure canal descendant → Entry / SL sous drapeau",
+    },
+    {
+        "nom": "Bullish Symmetrical Triangle",
+        "sens": 1,
+        "famille": "Bullish Continuation",
+        "regle": "Cassure triangle haut → Entry / SL sous creux",
+    },
+    {
+        "nom": "Descending Triangle",
+        "sens": -1,
+        "famille": "Bearish Continuation",
+        "regle": "Cassure support bas → Entry / SL au-dessus sommet",
+    },
+    {
+        "nom": "Bearish Wedge",
+        "sens": -1,
+        "famille": "Bearish Continuation",
+        "regle": "Cassure biseau bas → Entry / SL au-dessus sommet",
+    },
+    {
+        "nom": "Bearish Flag",
+        "sens": -1,
+        "famille": "Bearish Continuation",
+        "regle": "Cassure canal montant → Entry / SL au-dessus drapeau",
+    },
+    {
+        "nom": "Bearish Symmetrical Triangle",
+        "sens": -1,
+        "famille": "Bearish Continuation",
+        "regle": "Cassure triangle bas → Entry / SL au-dessus sommet",
+    },
+    {
+        "nom": "Double Bottom",
+        "sens": 1,
+        "famille": "Bullish Reversal",
+        "regle": "Cassure ligne de cou (W) → Entry / SL sous 2e creux",
+    },
+    {
+        "nom": "Triple Bottom",
+        "sens": 1,
+        "famille": "Bullish Reversal",
+        "regle": "Cassure résistance (3 creux) → Entry / SL sous creux",
+    },
+    {
+        "nom": "Inverted H&S",
+        "sens": 1,
+        "famille": "Bullish Reversal",
+        "regle": "Cassure neckline épaule-tête-épaule inversée",
+    },
+    {
+        "nom": "Falling Wedge",
+        "sens": 1,
+        "famille": "Bullish Reversal",
+        "regle": "Cassure biseau descendant → Entry / SL sous creux",
+    },
+    {
+        "nom": "Double Top",
+        "sens": -1,
+        "famille": "Bearish Reversal",
+        "regle": "Cassure ligne de cou (M) → Entry / SL au-dessus 2e sommet",
+    },
+    {
+        "nom": "Triple Top",
+        "sens": -1,
+        "famille": "Bearish Reversal",
+        "regle": "Cassure support (3 sommets) → Entry / SL au-dessus sommet",
+    },
+    {
+        "nom": "Head & Shoulders",
+        "sens": -1,
+        "famille": "Bearish Reversal",
+        "regle": "Cassure neckline épaule-tête-épaule",
+    },
+    {
+        "nom": "Rising Wedge",
+        "sens": -1,
+        "famille": "Bearish Reversal",
+        "regle": "Cassure biseau ascendant → Entry / SL au-dessus sommet",
+    },
+]
+
+CATALOGUE_FIGURES = FIGURES_CHEATSHEET_16 + [
+    {"nom": "Symmetrical Triangle (Breakout)", "sens": 0, "famille": "Cassure", "regle": "Cassure directionnelle"},
+    {"nom": "Rectangle (Continuation)", "sens": 0, "famille": "Range", "regle": "Cassure borne haute/basse"},
+    {"nom": "Rounding Bottom (Bullish)", "sens": 1, "famille": "Retournement", "regle": "Cassure arrondi haussier"},
+    {"nom": "Rounding Top (Bearish)", "sens": -1, "famille": "Retournement", "regle": "Cassure arrondi baissier"},
+    {"nom": "Diamond Top (Bearish)", "sens": -1, "famille": "Retournement", "regle": "Cassure diamant bas"},
+    {"nom": "Diamond Bottom (Bullish)", "sens": 1, "famille": "Retournement", "regle": "Cassure diamant haut"},
+    {"nom": "Broadening Wedge (Volatile)", "sens": 0, "famille": "Volatilité", "regle": "Prudence / cassure"},
+    {"nom": "Megaphone (Expanding)", "sens": 0, "famille": "Volatilité", "regle": "Prudence / cassure"},
+    {"nom": "Channel (Continuation)", "sens": 0, "famille": "Canal", "regle": "Bornes de canal"},
 ]
 
 st.set_page_config(
@@ -416,7 +499,9 @@ def profil_schema_normalise(nom_figure: str) -> np.ndarray:
     return np.interp(
         x, [0.0, 0.25, 0.45, 0.72, 1.0], [0.3, 0.95, 0.55, 0.93, 0.15]
     )
-  if "Head and Shoulders" in nom_figure and "Inverse" not in nom_figure:
+  if "Head & Shoulders" in nom_figure or (
+      "Head and Shoulders" in nom_figure and "Inverse" not in nom_figure
+  ):
     return np.interp(
         x,
         [0.0, 0.2, 0.35, 0.55, 0.72, 0.85, 1.0],
@@ -432,7 +517,7 @@ def profil_schema_normalise(nom_figure: str) -> np.ndarray:
     return np.interp(
         x, [0.0, 0.25, 0.48, 0.75, 1.0], [0.75, 0.1, 0.55, 0.12, 0.9]
     )
-  if "Inverse Head and Shoulders" in nom_figure:
+  if "Inverted H&S" in nom_figure or "Inverse Head and Shoulders" in nom_figure:
     return np.interp(
         x,
         [0.0, 0.2, 0.35, 0.55, 0.72, 0.85, 1.0],
@@ -442,7 +527,95 @@ def profil_schema_normalise(nom_figure: str) -> np.ndarray:
     return 0.15 + 0.75 * ((x - 0.5) ** 2) * 4.0
   if "Falling Wedge" in nom_figure:
     return np.interp(x, [0.0, 0.35, 0.7, 1.0], [0.85, 0.32, 0.18, 0.88])
+  if "Ascending Triangle" in nom_figure:
+    return np.interp(x, [0.0, 0.3, 0.55, 0.8, 1.0], [0.2, 0.82, 0.45, 0.82, 0.98])
+  if "Descending Triangle" in nom_figure:
+    return np.interp(x, [0.0, 0.3, 0.55, 0.8, 1.0], [0.85, 0.22, 0.58, 0.22, 0.08])
   return np.interp(x, [0.0, 0.4, 0.65, 1.0], [0.15, 0.68, 0.52, 0.95])
+
+
+def detecter_figure_cheatsheet_16(df: pd.DataFrame) -> dict:
+  """Détecte les 16 figures de la fiche (1000028956.jpg) et calcule Entry / SL / TP."""
+  vide = {
+      "valide": False,
+      "nom": "Aucune",
+      "famille": "Neutre",
+      "sens": 0,
+      "entry_breakout": None,
+      "sl_ref": None,
+      "tp_proj": None,
+      "resume": "16 figures : en attente",
+  }
+  if df is None or len(df) < 24:
+    return vide
+
+  fen = df.tail(36)
+  highs = fen["High"].to_numpy(dtype=float)
+  lows = fen["Low"].to_numpy(dtype=float)
+  closes = fen["Close"].to_numpy(dtype=float)
+  amp = max(float(np.max(highs) - np.min(lows)), 1e-9)
+
+  h1, h2 = float(np.max(highs[:18])), float(np.max(highs[18:]))
+  l1, l2 = float(np.min(lows[:18])), float(np.min(lows[18:]))
+  prix = float(closes[-1])
+  pente = float(closes[-1] - closes[0])
+
+  # Bullish Reversal
+  if abs(l1 - l2) / amp < 0.07 and prix > (h1 + l1) * 0.5:
+    nom, famille, sens = "Double Bottom", "Bullish Reversal", 1
+  elif float(np.min(lows[-6:])) >= l1 * 0.996 and prix > l2:
+    nom, famille, sens = "Triple Bottom", "Bullish Reversal", 1
+  elif l2 > l1 and prix > (h1 + h2) * 0.48 and pente > 0:
+    nom, famille, sens = "Inverted H&S", "Bullish Reversal", 1
+  elif h2 < h1 - amp * 0.05 and l2 < l1 and pente >= -amp * 0.15:
+    nom, famille, sens = "Falling Wedge", "Bullish Reversal", 1
+  # Bearish Reversal
+  elif abs(h1 - h2) / amp < 0.07 and prix < (h1 + l1) * 0.5:
+    nom, famille, sens = "Double Top", "Bearish Reversal", -1
+  elif float(np.max(highs[-6:])) <= h1 * 1.004 and prix < h2:
+    nom, famille, sens = "Triple Top", "Bearish Reversal", -1
+  elif h2 < h1 and prix < (l1 + l2) * 0.52 and pente < 0:
+    nom, famille, sens = "Head & Shoulders", "Bearish Reversal", -1
+  elif h2 > h1 and l2 > l1 + amp * 0.05 and pente <= amp * 0.15:
+    nom, famille, sens = "Rising Wedge", "Bearish Reversal", -1
+  # Bullish Continuation
+  elif abs(h1 - h2) / amp < 0.06 and l2 > l1 + amp * 0.04:
+    nom, famille, sens = "Ascending Triangle", "Bullish Continuation", 1
+  elif h2 < h1 and l2 > l1 and pente > 0:
+    nom, famille, sens = "Bullish Symmetrical Triangle", "Bullish Continuation", 1
+  elif h2 < h1 and l2 < l1 and pente > 0:
+    nom, famille, sens = "Bullish Flag", "Bullish Continuation", 1
+  elif h2 < h1 and l2 > l1 + amp * 0.02 and pente >= 0:
+    nom, famille, sens = "Bullish Wedge", "Bullish Continuation", 1
+  # Bearish Continuation
+  elif abs(l1 - l2) / amp < 0.06 and h2 < h1 - amp * 0.04:
+    nom, famille, sens = "Descending Triangle", "Bearish Continuation", -1
+  elif h2 < h1 and l2 > l1 and pente < 0:
+    nom, famille, sens = "Bearish Symmetrical Triangle", "Bearish Continuation", -1
+  elif h2 > h1 and l2 > l1 and pente < 0:
+    nom, famille, sens = "Bearish Flag", "Bearish Continuation", -1
+  elif h2 > h1 and l2 < l1 - amp * 0.02 and pente <= 0:
+    nom, famille, sens = "Bearish Wedge", "Bearish Continuation", -1
+  else:
+    return vide
+
+  if sens == 1:
+    sl_ref = min(l1, l2, float(np.min(lows[-5:])))
+    tp_proj = prix + amp * 0.85
+  else:
+    sl_ref = max(h1, h2, float(np.max(highs[-5:])))
+    tp_proj = max(0.0001, prix - amp * 0.85)
+
+  return {
+      "valide": True,
+      "nom": nom,
+      "famille": famille,
+      "sens": sens,
+      "entry_breakout": prix,
+      "sl_ref": sl_ref,
+      "tp_proj": tp_proj,
+      "resume": f"{nom} ({famille})",
+  }
 
 
 def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
@@ -518,7 +691,7 @@ def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
 
 
 def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
-  """Applique les 4 concepts SMC de video_1.mp4 : FVG, Liquidity Sweep, BOS/CHoCH, Order Block."""
+  """Applique les 4 concepts SMC : FVG, Liquidity Sweep, BOS/CHoCH, Order Block."""
   vide = {
       "valide": False,
       "sens": 0,
@@ -538,7 +711,6 @@ def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
   closes = df["Close"].to_numpy(dtype=float)
   corps = np.abs(closes - opens)
 
-  # 1. FVG récent (écart entre bougie i-2 et i)
   fvg_zone = None
   for i in range(len(df) - 1, max(2, len(df) - 14), -1):
     if lows[i] > highs[i - 2]:
@@ -548,7 +720,6 @@ def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
       fvg_zone = {"sens": -1, "low": float(highs[i]), "high": float(lows[i - 2])}
       break
 
-  # 2. Liquidity Sweep (equal highs / lows balayés par mèche puis rejet)
   ref_high = float(np.max(highs[-14:-3]))
   ref_low = float(np.min(lows[-14:-3]))
   tol_h = max(abs(ref_high) * 0.0012, 1e-6)
@@ -559,7 +730,6 @@ def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
   elif np.min(lows[-3:]) < ref_low - tol_l * 0.3 and closes[-1] > ref_low:
     sweep_type = "SSL_SWEEP"
 
-  # 3. BOS / CHoCH
   prev_high = float(np.max(highs[-12:-2]))
   prev_low = float(np.min(lows[-12:-2]))
   if closes[-1] > prev_high:
@@ -573,7 +743,6 @@ def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
   else:
     structure_evt = "Neutre"
 
-  # 4. Order Block + bougie de retournement
   ob_zone = None
   for i in range(len(df) - 3, max(2, len(df) - 18), -1):
     impulsion_h = float(np.max(highs[i + 1 : min(len(df), i + 5)])) - float(
@@ -674,7 +843,6 @@ def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
 
 
 def analyser_setup_3_bougies(df: pd.DataFrame) -> dict:
-  """Reproduit le setup 'JUSTE TROIS BOUGIES' (balayage, rejet, confirmation + 2.0R)."""
   vide = {
       "valide": False,
       "sens": 0,
@@ -1029,7 +1197,7 @@ def trancher_verdict_unique(
         "couleur": "#10b981" if est_hausse else "#ef4444",
         "symbole_pt": "triangle-up" if est_hausse else "triangle-down",
         "raison": (
-            "Mode actif : setup SMC / structure détecté"
+            "Mode actif : setup 16 figures / SMC / 3B détecté"
             if mode_actif
             else "Sens, timing, spread et structure alignés"
         ),
@@ -1037,7 +1205,7 @@ def trancher_verdict_unique(
 
   raisons = []
   if not cible.get("signal_confirme"):
-    raisons.append("confirmation 3 bougies / SMC / piège / trendline absente")
+    raisons.append("confirmation 16 figures / 3B / SMC / piège / trendline absente")
   if not timing_ok:
     raisons.append("timing non prêt")
   if not spread_ok:
@@ -1314,59 +1482,23 @@ def detecter_figure_chartiste(df: pd.DataFrame, seuil_pct: int = 75) -> dict:
         "valide": False,
         "texte": "Structure libre (50%)",
     }
-  fen = df.tail(36)
-  h = fen["High"].to_numpy(dtype=float)
-  l = fen["Low"].to_numpy(dtype=float)
-  c = fen["Close"].to_numpy(dtype=float)
-  o = fen["Open"].to_numpy(dtype=float)
-  amp = max(float(np.max(h) - np.min(l)), 1e-9)
-
-  h1, h2 = float(np.max(h[:18])), float(np.max(h[18:]))
-  l1, l2 = float(np.min(l[:18])), float(np.min(l[18:]))
-  verts_recents = int(np.sum(c[-4:] >= o[-4:]))
-  rouges_recents = int(np.sum(c[-4:] <= o[-4:]))
-  pente_courte = float(c[-1] - c[-6]) if len(c) >= 6 else float(c[-1] - c[0])
-
-  if rouges_recents >= 3 and pente_courte < 0:
-    nom, sens, score = "Double Top (Bearish)", -1, 82
-  elif verts_recents >= 3 and pente_courte > 0:
-    nom, sens, score = "Bullish Flag (Continuation)", 1, 80
-  elif abs(h1 - h2) / amp < 0.08 and c[-1] < (l1 + l2) * 0.52:
-    nom, sens, score = "Double Top (Bearish)", -1, 84
-  elif abs(l1 - l2) / amp < 0.08 and c[-1] > (h1 + h2) * 0.48:
-    nom, sens, score = "Double Bottom (Bullish)", 1, 84
-  elif (h2 < h1 - amp * 0.04) and (l2 > l1 + amp * 0.04):
-    nom, sens, score = (
-        ("Rising Wedge (Bearish)", -1, 76)
-        if pente_courte > 0
-        else ("Falling Wedge (Bullish)", 1, 76)
-    )
-  elif (h2 > h1 + amp * 0.06) and (l2 < l1 - amp * 0.06):
-    nom, sens, score = "Broadening Wedge (Volatile)", 0, 74
-  else:
-    nom, sens, score = (
-        ("Cup and Handle (Bullish)", 1, 65)
-        if pente_courte >= 0
-        else ("Head and Shoulders (Bearish)", -1, 65)
-    )
-
-  if score < int(seuil_pct):
+  cs = detecter_figure_cheatsheet_16(df)
+  if cs["valide"]:
     return {
-        "nom": "Structure libre",
-        "candidat": nom,
-        "sens": 0,
-        "score": score,
-        "valide": False,
-        "texte": f"Structure libre ({score}% < {seuil_pct}% — {nom})",
+        "nom": cs["nom"],
+        "candidat": cs["nom"],
+        "sens": cs["sens"],
+        "score": 83,
+        "valide": 83 >= int(seuil_pct),
+        "texte": f"{cs['nom']} ({cs['famille']} — 83%)",
     }
-
   return {
-      "nom": nom,
-      "candidat": nom,
-      "sens": sens,
-      "score": score,
-      "valide": True,
-      "texte": f"{nom} ({score}%)",
+      "nom": "Structure libre",
+      "candidat": "Structure libre",
+      "sens": 0,
+      "score": 60,
+      "valide": False,
+      "texte": f"Structure libre (60% < {seuil_pct}%)",
   }
 
 
@@ -2075,6 +2207,7 @@ def calculer_actif_auto(
   )
   ict = detecter_setup_ict_smc(df_g)
   smc_video = analyser_concepts_smc_video(df_g)
+  fig_16 = detecter_figure_cheatsheet_16(df_g)
   setup_3b = analyser_setup_3_bougies(df_g)
   piege_ict = analyser_piege_choch_bos(df_g)
   tl = analyser_trendline_regles(df_g)
@@ -2083,7 +2216,9 @@ def calculer_actif_auto(
   hausse_b, bougies_val, trois_val = evaluer_3_bougies_persistant(
       df_g, liq["sens_brut"], simuler_3_3
   )
-  if mode_actif_signaux and smc_video["valide"]:
+  if mode_actif_signaux and fig_16["valide"]:
+    hausse_b = fig_16["sens"] == 1
+  elif mode_actif_signaux and smc_video["valide"]:
     hausse_b = smc_video["sens"] == 1
   trois_validees = bool(trois_val)
   biais_j = journee_info["biais_jour"]
@@ -2118,7 +2253,13 @@ def calculer_actif_auto(
   tp3_v = tp2_v + pas if hausse_b else max(0.0001, tp2_v - pas)
   stop_v = max(0.0001, entree_v - dist_s) if hausse_b else entree_v + dist_s
 
-  if setup_3b["valide"] and ((setup_3b["sens"] == 1) == hausse_b):
+  if fig_16["valide"] and ((fig_16["sens"] == 1) == hausse_b):
+    entree_v = float(fig_16["entry_breakout"])
+    stop_v = float(fig_16["sl_ref"])
+    tp3_v = float(fig_16["tp_proj"])
+    tp1_v = entree_v + (tp3_v - entree_v) * 0.45
+    tp2_v = entree_v + (tp3_v - entree_v) * 0.75
+  elif setup_3b["valide"] and ((setup_3b["sens"] == 1) == hausse_b):
     entree_v = prix_v
     stop_v = float(setup_3b["stop_meche"])
     tp3_v = float(setup_3b["objectif_2r"])
@@ -2168,6 +2309,7 @@ def calculer_actif_auto(
   smc_video_valide = bool(
       smc_video["valide"] and ((smc_video["sens"] == 1) == hausse_b)
   )
+  fig_16_valide = bool(fig_16["valide"] and ((fig_16["sens"] == 1) == hausse_b))
   setup_3b_valide = bool(
       setup_3b["valide"] and ((setup_3b["sens"] == 1) == hausse_b)
   )
@@ -2188,6 +2330,7 @@ def calculer_actif_auto(
           trois_validees
           or setup_3b_valide
           or smc_video_valide
+          or fig_16_valide
           or liq["retournement_rapide"]
           or ict_valide
           or piege_valide
@@ -2227,6 +2370,7 @@ def calculer_actif_auto(
       "liq": liq,
       "ict": ict,
       "smc_video": smc_video,
+      "fig_16": fig_16,
       "setup_3b": setup_3b,
       "piege_ict": piege_ict,
       "trendline": tl,
@@ -2329,8 +2473,8 @@ def afficher_chiffres_live() -> dict:
   p_actif = profil_actif(actif_cible)
   j_info = cible_courante["journee_info"]
   liq_info = cible_courante["liq"]
-  ict_info = cible_courante["ict"]
   smc_vid = cible_courante["smc_video"]
+  fig_16 = cible_courante["fig_16"]
   setup_3b = cible_courante["setup_3b"]
   piege_info = cible_courante["piege_ict"]
   tl_info = cible_courante["trendline"]
@@ -2360,9 +2504,9 @@ def afficher_chiffres_live() -> dict:
   st.markdown(
       f'<div class="{classe_timing}">⏱️ <b>Timing :</b>'
       f" {t_info['verdict_timing']} | 🧪 <b>Essais ({bt_info['essais']}) :</b>"
-      f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% | 🕯️"
-      f" <b>3B :</b> {setup_3b['resume']} | 🧠 <b>SMC Vidéo :</b>"
-      f" {smc_vid['resume']} | 🎯 <b>Piège :</b> {piege_info['resume']} |"
+      f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% | 📐"
+      f" <b>16 Figures :</b> {fig_16['resume']} | 🧠 <b>SMC :</b>"
+      f" {smc_vid['resume']} | 🕯️ <b>3B :</b> {setup_3b['resume']} |"
       f" 📐 <b>Trendline :</b> {tl_info['resume']}</div>",
       unsafe_allow_html=True,
   )
@@ -2457,8 +2601,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
     st.rerun()
 
   liq_info = cible_courante["liq"]
-  ict_info = cible_courante["ict"]
   smc_vid = cible_courante["smc_video"]
+  fig_16 = cible_courante["fig_16"]
   setup_3b = cible_courante["setup_3b"]
   piege_info = cible_courante["piege_ict"]
   tl_info = cible_courante["trendline"]
@@ -2492,9 +2636,9 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       f" <b>{formater_prix(stop_auto)}</b> | TP1:"
       f" <b>{formater_prix(tp1_auto)}</b> | TP2:"
       f" <b>{formater_prix(tp2_auto)}</b> | TP3:"
-      f" <b>{formater_prix(tp3_auto)}</b> | SMC Vidéo:"
-      f" <b>{smc_vid['resume']}</b> | 3B:"
-      f" <b>{setup_3b['resume']}</b></span></div>",
+      f" <b>{formater_prix(tp3_auto)}</b> | 16 Figures:"
+      f" <b>{fig_16['resume']}</b> | SMC:"
+      f" <b>{smc_vid['resume']}</b></span></div>",
       unsafe_allow_html=True,
   )
 
@@ -2504,7 +2648,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       shared_xaxes=True,
       vertical_spacing=0.09,
       row_heights=[0.76, 0.24],
-      subplot_titles=("Prix, SMC Vidéo, 3 Bougies & Niveaux", "RSI (14)"),
+      subplot_titles=("Prix, 16 Figures, SMC & Niveaux", "RSI (14)"),
   )
 
   fig.add_trace(
@@ -2916,7 +3060,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
 
 def afficher_catalogue_figures() -> None:
   with st.expander(
-      "📐 Figures enregistrées (25 fiches chartistes)", expanded=False
+      "📐 Figures enregistrées (16 Cheat Sheet + fiches chartistes)",
+      expanded=False,
   ):
     st.dataframe(
         pd.DataFrame(CATALOGUE_FIGURES), width="stretch", hide_index=True
@@ -2945,9 +3090,9 @@ def afficher_lexique_sigles() -> None:
             <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
             <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
             <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
+            <tr><td><b>16 Figures</b></td><td>Bullish/Bearish Continuation & Reversal (cheat sheet)</td></tr>
             <tr><td><b>SMC Vidéo</b></td><td>FVG, Liquidity Sweep, BOS/CHoCH et Order Block</td></tr>
             <tr><td><b>3 Bougies (2.0R)</b></td><td>Balayage creux/sommet → rejet → clôture bougie 3</td></tr>
-            <tr><td><b>Piège CHoCH+BOS</b></td><td>Balayage liquidité ($$$) puis entrée sur sommet/creux protégé</td></tr>
             <tr><td><b>Trendline 3 touches</b></td><td>Ligne sur mèches validée au 3e rejet ou clôture corps</td></tr>
           </tbody>
         </table>
