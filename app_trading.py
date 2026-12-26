@@ -446,7 +446,6 @@ def profil_schema_normalise(nom_figure: str) -> np.ndarray:
 
 
 def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
-  """Détecte un balayage SSL/BSL, un MSS/BOS, un FVG et un Order Block récents[span_0](start_span)[span_0](end_span)."""
   vide = {
       "ssl_sweep": False,
       "bsl_sweep": False,
@@ -518,8 +517,87 @@ def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
   }
 
 
+def analyser_piege_choch_bos(df: pd.DataFrame) -> dict:
+  """Reproduit la règle vidéo : CHoCH + BOS, liquidité piège ($$$) vs sommet/creux protégé."""
+  vide = {
+      "valide": False,
+      "sens": 0,
+      "liq_zone": None,
+      "zone_protegee": None,
+      "sweep_piege": False,
+      "resume": "Piège CHoCH/BOS indisponible",
+  }
+  if df is None or len(df) < 18:
+    return vide
+
+  fen = df.tail(50)
+  highs = fen["High"].to_numpy(dtype=float)
+  lows = fen["Low"].to_numpy(dtype=float)
+  closes = fen["Close"].to_numpy(dtype=float)
+
+  sw_h = [
+      (i, float(highs[i]))
+      for i in range(1, len(fen) - 1)
+      if highs[i] >= highs[i - 1] and highs[i] >= highs[i + 1]
+  ]
+  sw_l = [
+      (i, float(lows[i]))
+      for i in range(1, len(fen) - 1)
+      if lows[i] <= lows[i - 1] and lows[i] <= lows[i + 1]
+  ]
+  if len(sw_h) < 2 or len(sw_l) < 2:
+    return vide
+
+  last_h_idx, last_h = sw_h[-1]
+  prev_h = sw_h[-2][1]
+  last_l_idx, last_l = sw_l[-1]
+  prev_l = sw_l[-2][1]
+  prix_act = float(closes[-1])
+
+  # Scénario baissier (piège CHoCH + BOS de la vidéo)
+  if prix_act < prev_l and last_h >= prev_h * 0.998:
+    liq_low = min(last_h, prev_h)
+    liq_high = max(last_h, prev_h)
+    prot_high = float(np.max(highs[max(0, last_h_idx - 3) : len(fen)]))
+    prot_low = max(liq_high, prot_high - abs(prot_high - liq_high) * 0.35)
+    sweep_piege = bool(np.max(highs[-3:]) > liq_high and prix_act < prot_high)
+    return {
+        "valide": True,
+        "sens": -1,
+        "liq_zone": {"low": liq_low, "high": liq_high},
+        "zone_protegee": {"low": min(liq_high, prot_low), "high": max(liq_high, prot_high)},
+        "sweep_piege": sweep_piege,
+        "resume": (
+            "Piège baissier : sweep liq $$$ → vente sommet protégé"
+            if sweep_piege
+            else "Piège baissier : attendre sweep liq $$$"
+        ),
+    }
+
+  # Symétrique haussier
+  if prix_act > prev_h and last_l <= prev_l * 1.002:
+    liq_high = max(last_l, prev_l)
+    liq_low = min(last_l, prev_l)
+    prot_low = float(np.min(lows[max(0, last_l_idx - 3) : len(fen)]))
+    prot_high = min(liq_low, prot_low + abs(liq_low - prot_low) * 0.35)
+    sweep_piege = bool(np.min(lows[-3:]) < liq_low and prix_act > prot_low)
+    return {
+        "valide": True,
+        "sens": 1,
+        "liq_zone": {"low": liq_low, "high": liq_high},
+        "zone_protegee": {"low": min(prot_low, liq_low), "high": max(prot_low, liq_low)},
+        "sweep_piege": sweep_piege,
+        "resume": (
+            "Piège haussier : sweep liq $$$ → achat creux protégé"
+            if sweep_piege
+            else "Piège haussier : attendre sweep liq $$$"
+        ),
+    }
+
+  return vide
+
+
 def analyser_trendline_regles(df: pd.DataFrame) -> dict:
-  """Applique la checklist trendline : mèches, 3 touches, rejet, clôture corps[span_1](start_span)[span_1](end_span)[span_2](start_span)[span_2](end_span)[span_3](start_span)[span_3](end_span)[span_4](start_span)[span_4](end_span)[span_5](start_span)[span_5](end_span)[span_6](start_span)[span_6](end_span)[span_7](start_span)[span_7](end_span)[span_8](start_span)[span_8](end_span)[span_9](start_span)[span_9](end_span)[span_10](start_span)[span_10](end_span)."""
   vide = {
       "valide": False,
       "sens": 0,
@@ -699,7 +777,7 @@ def trancher_verdict_unique(cible: dict, spread_val: float = 0.0) -> dict:
 
   raisons = []
   if not cible.get("signal_confirme"):
-    raisons.append("confirmation 3 bougies / ICT / trendline absente")
+    raisons.append("confirmation 3 bougies / ICT / piège / trendline absente")
   if not t_info.get("bon_moment"):
     raisons.append("timing non prêt")
   if not spread_ok:
@@ -1562,7 +1640,6 @@ if analyses_captures:
   if capture_active is None:
     capture_active = analyses_captures[-1]
 
-# --- CALAGE AUTOMATIQUE SUR PRIX RÉEL + RELAIS YAHOO (SANS BOUTON RESET) ---
 cle_input_prix = f"prix_direct_{actif_cible}"
 cle_last_saisi = f"_last_prix_saisi_{actif_cible}"
 cal_courant = st.session_state.alignement_direct.get(actif_cible)
@@ -1731,6 +1808,7 @@ def calculer_actif_auto(
       df_g, prix_g, atr_g, seuil_schema_pct=seuil_schema_pct
   )
   ict = detecter_setup_ict_smc(df_g)
+  piege_ict = analyser_piege_choch_bos(df_g)
   tl = analyser_trendline_regles(df_g)
   journee_info = analyser_journee_1d(symbole)
 
@@ -1810,6 +1888,11 @@ def calculer_actif_auto(
   ict_valide = (ict["ssl_sweep"] and hausse_b) or (
       ict["bsl_sweep"] and not hausse_b
   )
+  piege_valide = bool(
+      piege_ict["valide"]
+      and piege_ict["sweep_piege"]
+      and ((piege_ict["sens"] == 1) == hausse_b)
+  )
   tl_aligne = ((tl["sens"] == 1) and hausse_b) or (
       (tl["sens"] == -1) and not hausse_b
   )
@@ -1822,6 +1905,7 @@ def calculer_actif_auto(
           trois_validees
           or liq["retournement_rapide"]
           or ict_valide
+          or piege_valide
           or tl_valide
       )
   )
@@ -1856,6 +1940,7 @@ def calculer_actif_auto(
       "trois_validees": trois_validees,
       "liq": liq,
       "ict": ict,
+      "piege_ict": piege_ict,
       "trendline": tl,
       "suivi_virtuel": suivi_virtuel,
       "timing_info": {
@@ -1957,6 +2042,7 @@ def afficher_chiffres_live() -> dict:
   j_info = cible_courante["journee_info"]
   liq_info = cible_courante["liq"]
   ict_info = cible_courante["ict"]
+  piege_info = cible_courante["piege_ict"]
   tl_info = cible_courante["trendline"]
   prix_act = cible_courante["prix"]
   sv = cible_courante["suivi_virtuel"]
@@ -1985,7 +2071,8 @@ def afficher_chiffres_live() -> dict:
       f'<div class="{classe_timing}">⏱️ <b>Timing :</b>'
       f" {t_info['verdict_timing']} | 🧪 <b>Essais ({bt_info['essais']}) :</b>"
       f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% | 🧠"
-      f" <b>ICT :</b> {ict_info['setup_ict']} | 📐 <b>Trendline :</b>"
+      f" <b>ICT :</b> {ict_info['setup_ict']} | 🎯 <b>Piège :</b>"
+      f" {piege_info['resume']} | 📐 <b>Trendline :</b>"
       f" {tl_info['resume']}</div>",
       unsafe_allow_html=True,
   )
@@ -2081,6 +2168,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
 
   liq_info = cible_courante["liq"]
   ict_info = cible_courante["ict"]
+  piege_info = cible_courante["piege_ict"]
   tl_info = cible_courante["trendline"]
   fig_match = liq_info["figure_match"]
   schema_valide = bool(liq_info.get("schema_valide", False))
@@ -2112,8 +2200,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       f" <b>{formater_prix(stop_auto)}</b> | TP1:"
       f" <b>{formater_prix(tp1_auto)}</b> | TP2:"
       f" <b>{formater_prix(tp2_auto)}</b> | TP3:"
-      f" <b>{formater_prix(tp3_auto)}</b> | ICT:"
-      f" <b>{ict_info['setup_ict']}</b> | Trendline:"
+      f" <b>{formater_prix(tp3_auto)}</b> | Piège:"
+      f" <b>{piege_info['resume']}</b> | Trendline:"
       f" <b>{tl_info['resume']}</b></span></div>",
       unsafe_allow_html=True,
   )
@@ -2124,7 +2212,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       shared_xaxes=True,
       vertical_spacing=0.09,
       row_heights=[0.76, 0.24],
-      subplot_titles=("Prix, Effets SMC/ICT/Trendline & Niveaux", "RSI (14)"),
+      subplot_titles=("Prix, Piège CHoCH/BOS, SMC & Niveaux", "RSI (14)"),
   )
 
   fig.add_trace(
@@ -2158,6 +2246,32 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   if afficher_zones_smc:
     x0_zone = df_cible.index[max(0, len(df_cible) - 24)]
     x1_zone = df_cible.index[-1]
+    if piege_info.get("liq_zone"):
+      lz = piege_info["liq_zone"]
+      fig.add_shape(
+          type="rect",
+          x0=x0_zone,
+          x1=x1_zone,
+          y0=lz["low"],
+          y1=lz["high"],
+          fillcolor="rgba(239, 68, 68, 0.14)",
+          line=dict(width=1.2, dash="dash", color="#f87171"),
+          row=1,
+          col=1,
+      )
+    if piege_info.get("zone_protegee"):
+      zp = piege_info["zone_protegee"]
+      fig.add_shape(
+          type="rect",
+          x0=x0_zone,
+          x1=x1_zone,
+          y0=zp["low"],
+          y1=zp["high"],
+          fillcolor="rgba(59, 130, 246, 0.16)",
+          line=dict(width=1.4, color="#60a5fa"),
+          row=1,
+          col=1,
+      )
     if ict_info.get("fvg"):
       fvg = ict_info["fvg"]
       c_fvg = (
@@ -2173,24 +2287,6 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           y1=fvg["high"],
           fillcolor=c_fvg,
           line=dict(width=1, dash="dot", color="#a78bfa"),
-          row=1,
-          col=1,
-      )
-    if ict_info.get("ob"):
-      ob = ict_info["ob"]
-      c_ob = (
-          "rgba(56, 189, 248, 0.14)"
-          if ob["type"] == "BULL"
-          else "rgba(245, 158, 11, 0.14)"
-      )
-      fig.add_shape(
-          type="rect",
-          x0=x0_zone,
-          x1=x1_zone,
-          y0=ob["low"],
-          y1=ob["high"],
-          fillcolor=c_ob,
-          line=dict(width=1, color="#38bdf8"),
           row=1,
           col=1,
       )
@@ -2544,7 +2640,7 @@ def afficher_lexique_sigles() -> None:
             <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
             <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
             <tr><td><b>SSL / BSL</b></td><td>Liquidité basse / haute</td></tr>
-            <tr><td><b>FVG / OB</b></td><td>Fair Value Gap / Order Block (ICT/SMC)</td></tr>
+            <tr><td><b>Piège CHoCH+BOS</b></td><td>Balayage liquidité ($$$) puis entrée sur sommet/creux protégé</td></tr>
             <tr><td><b>Trendline 3 touches</b></td><td>Ligne sur mèches validée au 3e rejet ou clôture corps</td></tr>
           </tbody>
         </table>
