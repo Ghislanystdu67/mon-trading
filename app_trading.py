@@ -517,8 +517,92 @@ def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
   }
 
 
+def analyser_setup_3_bougies(df: pd.DataFrame) -> dict:
+  """Reproduit le setup 'JUSTE TROIS BOUGIES' (balayage, rejet, confirmation + 2.0R)."""
+  vide = {
+      "valide": False,
+      "sens": 0,
+      "niveau_cle": None,
+      "stop_meche": None,
+      "objectif_2r": None,
+      "points": [],
+      "resume": "3 bougies indisponibles",
+  }
+  if df is None or len(df) < 10:
+    return vide
+
+  opens = df["Open"].to_numpy(dtype=float)
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+  idx = df.index
+
+  # Haussier : bougie -3 passe sous creux, -2 rejette et clôture au-dessus, -1 verte franche
+  creux_ref = float(np.min(lows[-9:-3]))
+  b1_low, b2_low, b3_low = float(lows[-3]), float(lows[-2]), float(lows[-1])
+  b2_close, b3_close = float(closes[-2]), float(closes[-1])
+  b2_open, b3_open = float(opens[-2]), float(opens[-1])
+  b2_high = float(highs[-2])
+
+  if (
+      b1_low < creux_ref
+      and b2_close > creux_ref
+      and b3_close > b3_open
+      and b3_close > b2_high
+  ):
+    stop_m = min(b1_low, b2_low, b3_low)
+    risque = max(b3_close - stop_m, 1e-9)
+    obj_2r = b3_close + 2.0 * risque
+    return {
+        "valide": True,
+        "sens": 1,
+        "niveau_cle": creux_ref,
+        "stop_meche": stop_m,
+        "objectif_2r": obj_2r,
+        "points": [
+            {"x": idx[-3], "y": b1_low, "label": "1"},
+            {"x": idx[-2], "y": b2_low, "label": "2"},
+            {"x": idx[-1], "y": b3_close, "label": "3"},
+        ],
+        "resume": "3 bougies haussier (2.0R)",
+    }
+
+  # Symétrique baissier : bougie -3 passe au-dessus sommet, -2 rejette, -1 rouge franche
+  sommet_ref = float(np.max(highs[-9:-3]))
+  b1_high, b2_high, b3_high = (
+      float(highs[-3]),
+      float(highs[-2]),
+      float(highs[-1]),
+  )
+  b2_low = float(lows[-2])
+
+  if (
+      b1_high > sommet_ref
+      and b2_close < sommet_ref
+      and b3_close < b3_open
+      and b3_close < b2_low
+  ):
+    stop_m = max(b1_high, b2_high, b3_high)
+    risque = max(stop_m - b3_close, 1e-9)
+    obj_2r = max(0.0001, b3_close - 2.0 * risque)
+    return {
+        "valide": True,
+        "sens": -1,
+        "niveau_cle": sommet_ref,
+        "stop_meche": stop_m,
+        "objectif_2r": obj_2r,
+        "points": [
+            {"x": idx[-3], "y": b1_high, "label": "1"},
+            {"x": idx[-2], "y": b2_high, "label": "2"},
+            {"x": idx[-1], "y": b3_close, "label": "3"},
+        ],
+        "resume": "3 bougies baissier (2.0R)",
+    }
+
+  return vide
+
+
 def analyser_piege_choch_bos(df: pd.DataFrame) -> dict:
-  """Reproduit la règle vidéo : CHoCH + BOS, liquidité piège ($$$) vs sommet/creux protégé."""
   vide = {
       "valide": False,
       "sens": 0,
@@ -554,7 +638,6 @@ def analyser_piege_choch_bos(df: pd.DataFrame) -> dict:
   prev_l = sw_l[-2][1]
   prix_act = float(closes[-1])
 
-  # Scénario baissier (piège CHoCH + BOS de la vidéo)
   if prix_act < prev_l and last_h >= prev_h * 0.998:
     liq_low = min(last_h, prev_h)
     liq_high = max(last_h, prev_h)
@@ -565,7 +648,10 @@ def analyser_piege_choch_bos(df: pd.DataFrame) -> dict:
         "valide": True,
         "sens": -1,
         "liq_zone": {"low": liq_low, "high": liq_high},
-        "zone_protegee": {"low": min(liq_high, prot_low), "high": max(liq_high, prot_high)},
+        "zone_protegee": {
+            "low": min(liq_high, prot_low),
+            "high": max(liq_high, prot_high),
+        },
         "sweep_piege": sweep_piege,
         "resume": (
             "Piège baissier : sweep liq $$$ → vente sommet protégé"
@@ -574,7 +660,6 @@ def analyser_piege_choch_bos(df: pd.DataFrame) -> dict:
         ),
     }
 
-  # Symétrique haussier
   if prix_act > prev_h and last_l <= prev_l * 1.002:
     liq_high = max(last_l, prev_l)
     liq_low = min(last_l, prev_l)
@@ -585,7 +670,10 @@ def analyser_piege_choch_bos(df: pd.DataFrame) -> dict:
         "valide": True,
         "sens": 1,
         "liq_zone": {"low": liq_low, "high": liq_high},
-        "zone_protegee": {"low": min(prot_low, liq_low), "high": max(prot_low, liq_low)},
+        "zone_protegee": {
+            "low": min(prot_low, liq_low),
+            "high": max(prot_low, liq_low),
+        },
         "sweep_piege": sweep_piege,
         "resume": (
             "Piège haussier : sweep liq $$$ → achat creux protégé"
@@ -777,7 +865,9 @@ def trancher_verdict_unique(cible: dict, spread_val: float = 0.0) -> dict:
 
   raisons = []
   if not cible.get("signal_confirme"):
-    raisons.append("confirmation 3 bougies / ICT / piège / trendline absente")
+    raisons.append(
+        "confirmation 3 bougies / ICT / piège / trendline absente"
+    )
   if not t_info.get("bon_moment"):
     raisons.append("timing non prêt")
   if not spread_ok:
@@ -1808,6 +1898,7 @@ def calculer_actif_auto(
       df_g, prix_g, atr_g, seuil_schema_pct=seuil_schema_pct
   )
   ict = detecter_setup_ict_smc(df_g)
+  setup_3b = analyser_setup_3_bougies(df_g)
   piege_ict = analyser_piege_choch_bos(df_g)
   tl = analyser_trendline_regles(df_g)
   journee_info = analyser_journee_1d(symbole)
@@ -1847,6 +1938,13 @@ def calculer_actif_auto(
   tp2_v = tp1_v + pas if hausse_b else max(0.0001, tp1_v - pas)
   tp3_v = tp2_v + pas if hausse_b else max(0.0001, tp2_v - pas)
   stop_v = max(0.0001, entree_v - dist_s) if hausse_b else entree_v + dist_s
+
+  if setup_3b["valide"] and ((setup_3b["sens"] == 1) == hausse_b):
+    entree_v = prix_v
+    stop_v = float(setup_3b["stop_meche"])
+    tp3_v = float(setup_3b["objectif_2r"])
+    tp1_v = entree_v + (tp3_v - entree_v) * 0.45
+    tp2_v = entree_v + (tp3_v - entree_v) * 0.75
 
   signal_valide_prix = (stop_v < prix_v) if hausse_b else (stop_v > prix_v)
   direction_txt = "SCÉNARIO ACHETER" if hausse_b else "SCÉNARIO VENDRE"
@@ -1888,6 +1986,9 @@ def calculer_actif_auto(
   ict_valide = (ict["ssl_sweep"] and hausse_b) or (
       ict["bsl_sweep"] and not hausse_b
   )
+  setup_3b_valide = bool(
+      setup_3b["valide"] and ((setup_3b["sens"] == 1) == hausse_b)
+  )
   piege_valide = bool(
       piege_ict["valide"]
       and piege_ict["sweep_piege"]
@@ -1903,6 +2004,7 @@ def calculer_actif_auto(
       signal_valide_prix
       and (
           trois_validees
+          or setup_3b_valide
           or liq["retournement_rapide"]
           or ict_valide
           or piege_valide
@@ -1940,6 +2042,7 @@ def calculer_actif_auto(
       "trois_validees": trois_validees,
       "liq": liq,
       "ict": ict,
+      "setup_3b": setup_3b,
       "piege_ict": piege_ict,
       "trendline": tl,
       "suivi_virtuel": suivi_virtuel,
@@ -2042,6 +2145,7 @@ def afficher_chiffres_live() -> dict:
   j_info = cible_courante["journee_info"]
   liq_info = cible_courante["liq"]
   ict_info = cible_courante["ict"]
+  setup_3b = cible_courante["setup_3b"]
   piege_info = cible_courante["piege_ict"]
   tl_info = cible_courante["trendline"]
   prix_act = cible_courante["prix"]
@@ -2070,10 +2174,10 @@ def afficher_chiffres_live() -> dict:
   st.markdown(
       f'<div class="{classe_timing}">⏱️ <b>Timing :</b>'
       f" {t_info['verdict_timing']} | 🧪 <b>Essais ({bt_info['essais']}) :</b>"
-      f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% | 🧠"
-      f" <b>ICT :</b> {ict_info['setup_ict']} | 🎯 <b>Piège :</b>"
-      f" {piege_info['resume']} | 📐 <b>Trendline :</b>"
-      f" {tl_info['resume']}</div>",
+      f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% | 🕯️"
+      f" <b>3B :</b> {setup_3b['resume']} | 🧠 <b>ICT :</b>"
+      f" {ict_info['setup_ict']} | 🎯 <b>Piège :</b> {piege_info['resume']} |"
+      f" 📐 <b>Trendline :</b> {tl_info['resume']}</div>",
       unsafe_allow_html=True,
   )
   st.markdown(
@@ -2168,6 +2272,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
 
   liq_info = cible_courante["liq"]
   ict_info = cible_courante["ict"]
+  setup_3b = cible_courante["setup_3b"]
   piege_info = cible_courante["piege_ict"]
   tl_info = cible_courante["trendline"]
   fig_match = liq_info["figure_match"]
@@ -2200,7 +2305,8 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       f" <b>{formater_prix(stop_auto)}</b> | TP1:"
       f" <b>{formater_prix(tp1_auto)}</b> | TP2:"
       f" <b>{formater_prix(tp2_auto)}</b> | TP3:"
-      f" <b>{formater_prix(tp3_auto)}</b> | Piège:"
+      f" <b>{formater_prix(tp3_auto)}</b> | 3B:"
+      f" <b>{setup_3b['resume']}</b> | Piège:"
       f" <b>{piege_info['resume']}</b> | Trendline:"
       f" <b>{tl_info['resume']}</b></span></div>",
       unsafe_allow_html=True,
@@ -2212,7 +2318,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       shared_xaxes=True,
       vertical_spacing=0.09,
       row_heights=[0.76, 0.24],
-      subplot_titles=("Prix, Piège CHoCH/BOS, SMC & Niveaux", "RSI (14)"),
+      subplot_titles=("Prix, 3 Bougies, Piège CHoCH/BOS & Niveaux", "RSI (14)"),
   )
 
   fig.add_trace(
@@ -2242,6 +2348,25 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       row=1,
       col=1,
   )
+
+  if setup_3b.get("valide") and setup_3b.get("points"):
+    pts_3b = [p for p in setup_3b["points"] if p["x"] >= df_cible.index[0]]
+    if pts_3b:
+      fig.add_trace(
+          go.Scatter(
+              x=[p["x"] for p in pts_3b],
+              y=[p["y"] for p in pts_3b],
+              mode="markers+text",
+              text=[p["label"] for p in pts_3b],
+              textposition="bottom center"
+              if setup_3b["sens"] == 1
+              else "top center",
+              name="Setup 3 bougies",
+              marker=dict(size=10, color="#fbbf24", symbol="circle"),
+          ),
+          row=1,
+          col=1,
+      )
 
   if afficher_zones_smc:
     x0_zone = df_cible.index[max(0, len(df_cible) - 24)]
@@ -2639,7 +2764,7 @@ def afficher_lexique_sigles() -> None:
             <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
             <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
             <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
-            <tr><td><b>SSL / BSL</b></td><td>Liquidité basse / haute</td></tr>
+            <tr><td><b>3 Bougies (2.0R)</b></td><td>Balayage creux/sommet → rejet → clôture bougie 3</td></tr>
             <tr><td><b>Piège CHoCH+BOS</b></td><td>Balayage liquidité ($$$) puis entrée sur sommet/creux protégé</td></tr>
             <tr><td><b>Trendline 3 touches</b></td><td>Ligne sur mèches validée au 3e rejet ou clôture corps</td></tr>
           </tbody>
