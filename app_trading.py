@@ -1,7 +1,6 @@
 from datetime import datetime, time
 import hashlib
 import json
-import math
 from pathlib import Path
 import re
 from zoneinfo import ZoneInfo
@@ -135,6 +134,11 @@ st.markdown(
       .box-closed { background: rgba(239, 68, 68, 0.14); border: 1px solid #ef4444; border-radius: 12px; padding: 10px 14px; margin: 6px 0 10px 0; color: #fca5a5; font-weight: 600; }
       .box-open { background: rgba(16, 185, 129, 0.12); border: 1px solid #10b981; border-radius: 12px; padding: 8px 14px; margin: 6px 0 10px 0; color: #6ee7b7; font-size: 0.9rem; }
       .box-chart-hdr { background: #111827; border: 1px solid #263554; border-radius: 12px; padding: 10px 14px; margin: 8px 0 6px 0; }
+      .bande-wrap { position: relative; height: 22px; background: #0b1220; border: 1px solid #263554; border-radius: 999px; margin: 10px 0 6px 0; overflow: hidden; }
+      .bande-stop { position: absolute; top: 0; bottom: 0; background: rgba(239, 68, 68, 0.35); border-right: 2px solid #ef4444; }
+      .bande-tp { position: absolute; top: 0; bottom: 0; background: rgba(16, 185, 129, 0.32); border-left: 2px solid #10b981; }
+      .bande-curseur { position: absolute; top: -2px; bottom: -2px; width: 4px; background: #facc15; box-shadow: 0 0 8px #facc15; transform: translateX(-50%); }
+      .bande-legend { display: flex; justify-content: space-between; font-size: 0.78rem; color: #94a3b8; margin-top: 2px; }
       .tag-up { display: inline-block; background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #10b981; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
       .tag-down { display: inline-block; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
       .tag-wait { display: inline-block; background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
@@ -839,6 +843,47 @@ def _appliquer_calage_auto(symbole: str, prix_saisi: float, prix_yahoo: float) -
   sauvegarder_memoire_disque()
 
 
+def construire_bande_niveaux(cible: dict) -> str:
+  est_hausse = bool(cible["est_hausse"])
+  entree = float(cible["entree"])
+  stop = float(cible["stop"])
+  tp3 = float(cible["tp3"])
+  prix = float(cible["prix"])
+  borne_bas = min(stop, entree, tp3, prix)
+  borne_haut = max(stop, entree, tp3, prix)
+  amp = max(borne_haut - borne_bas, 1e-9)
+
+  def _pct(v: float) -> float:
+    return max(0.0, min(100.0, ((v - borne_bas) / amp) * 100.0))
+
+  p_stop = _pct(stop)
+  p_entree = _pct(entree)
+  p_tp3 = _pct(tp3)
+  p_prix = _pct(prix)
+
+  if est_hausse:
+    stop_left, stop_width = p_stop, max(1.0, p_entree - p_stop)
+    tp_left, tp_width = p_entree, max(1.0, p_tp3 - p_entree)
+  else:
+    stop_left, stop_width = p_entree, max(1.0, p_stop - p_entree)
+    tp_left, tp_width = p_tp3, max(1.0, p_entree - p_tp3)
+
+  return (
+      '<div class="bande-wrap">'
+      f'<div class="bande-stop" style="left:{stop_left:.1f}%;width:{stop_width:.1f}%;"></div>'
+      f'<div class="bande-tp" style="left:{tp_left:.1f}%;width:{tp_width:.1f}%;"></div>'
+      f'<div class="bande-curseur" style="left:{p_prix:.1f}%;"></div>'
+      "</div>"
+      '<div class="bande-legend">'
+      f'<span>SL {formater_prix(stop)}</span>'
+      f'<span>Entrée {formater_prix(entree)}</span>'
+      f'<span>TP1 {formater_prix(cible["tp1"])}</span>'
+      f'<span>TP2 {formater_prix(cible["tp2"])}</span>'
+      f'<span>TP3 / Sortie {formater_prix(tp3)}</span>'
+      "</div>"
+  )
+
+
 config_horizon = {
     "5m (scalp XTB)": {"periode": "5d", "intervalle": "5m", "mult_stop": 1.00},
     "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 1.05},
@@ -1101,7 +1146,7 @@ def afficher_graphique_seul(cible: dict) -> None:
   fig_match = liq["figure_match"]
   couleur_v = v_info["couleur"]
 
-  # Bandeau juste au-dessus du graphique : Entrée / Sortie / Stop / TP1 / TP2 / TP3
+  # Bandeau juste au-dessus du graphique : Entrée / Sortie / Stop / TP1 / TP2 / TP3 + bande de progression
   st.markdown(
       f'<div class="box-chart-hdr">'
       f'<b>{actif_cible} ({cfg["intervalle"]})</b> • '
@@ -1113,7 +1158,9 @@ def afficher_graphique_seul(cible: dict) -> None:
       f'<div class="chip">🎯 <b>TP1 :</b> {formater_prix(cible["tp1"])}</div>'
       f'<div class="chip">🔁 <b>TP2 :</b> {formater_prix(cible["tp2"])}</div>'
       f'<div class="chip">⚡ <b>TP3 :</b> {formater_prix(cible["tp3"])}</div>'
-      f'</div></div>',
+      f'</div>'
+      f'{construire_bande_niveaux(cible)}'
+      f'</div>',
       unsafe_allow_html=True,
   )
 
