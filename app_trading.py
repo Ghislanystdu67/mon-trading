@@ -125,7 +125,7 @@ st.markdown(
     <style>
       .stApp { background-color: #0b0f17; color: #f1f5f9; }
       section[data-testid="stSidebar"] { background-color: #111827; border-right: 1px solid #1f2937; }
-      .block-container { padding-top: 0.8rem; padding-bottom: 2rem; }
+      .block-container { padding-top: 0.65rem; padding-bottom: 2rem; padding-left: 0.65rem; padding-right: 0.65rem; max-width: 100%; }
       .box-signal { background: #131b2e; border: 1px solid #24324d; border-radius: 14px; padding: 12px 14px; margin: 6px 0 12px 0; }
       .box-timing-go { background: rgba(16, 185, 129, 0.14); border: 1px solid #10b981; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; color: #d1fae5; font-size: 0.92rem; }
       .box-timing-wait { background: rgba(245, 158, 11, 0.14); border: 1px solid #f59e0b; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; color: #fef3c7; font-size: 0.92rem; }
@@ -138,7 +138,7 @@ st.markdown(
       .bande-stop { position: absolute; top: 0; bottom: 0; background: rgba(239, 68, 68, 0.35); border-right: 2px solid #ef4444; }
       .bande-tp { position: absolute; top: 0; bottom: 0; background: rgba(16, 185, 129, 0.32); border-left: 2px solid #10b981; }
       .bande-curseur { position: absolute; top: -2px; bottom: -2px; width: 4px; background: #facc15; box-shadow: 0 0 8px #facc15; transform: translateX(-50%); }
-      .bande-legend { display: flex; justify-content: space-between; font-size: 0.78rem; color: #94a3b8; margin-top: 2px; }
+      .bande-legend { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 4px; font-size: 0.78rem; color: #94a3b8; margin-top: 2px; }
       .tag-up { display: inline-block; background: rgba(16, 185, 129, 0.2); color: #34d399; border: 1px solid #10b981; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
       .tag-down { display: inline-block; background: rgba(239, 68, 68, 0.2); color: #f87171; border: 1px solid #ef4444; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
       .tag-wait { display: inline-block; background: rgba(245, 158, 11, 0.2); color: #fbbf24; border: 1px solid #f59e0b; padding: 3px 10px; border-radius: 999px; font-weight: 700; font-size: 0.85rem; }
@@ -1118,26 +1118,26 @@ def afficher_captures_annotees(cible: dict) -> None:
   for f_img in captures_xtb:
     info = analyser_capture_locale(f_img, plan_vis, prix_ref=cible["prix"])
     if info and info.get("image_annotee") is not None:
-      st.image(info["image_annotee"], width="stretch", caption=f"{info['nom']} — {v_info['verdict']} | {fig['texte']}")
+      st.image(info["image_annotee"], use_container_width=True, caption=f"{info['nom']} — {v_info['verdict']} | {fig['texte']}")
 
 
 def afficher_graphique_seul(cible: dict) -> None:
   df_full = cible["df"]
   df_cible = df_full.tail(min(len(df_full), max(30, int(st.session_state.get("nb_bougies_visibles", 120)))))
   bz1, bz2, bz3, bz4 = st.columns(4)
-  if bz1.button("➖ Dézoomer", width="stretch"):
+  if bz1.button("➖ Dézoomer", use_container_width=True):
     st.session_state.nb_bougies_visibles = min(len(df_full), int(st.session_state.nb_bougies_visibles * 1.5))
     st.session_state.zoom_reset_seq += 1
     st.rerun()
-  if bz2.button("➕ Zoomer", width="stretch"):
+  if bz2.button("➕ Zoomer", use_container_width=True):
     st.session_state.nb_bougies_visibles = max(40, int(st.session_state.nb_bougies_visibles * 0.7))
     st.session_state.zoom_reset_seq += 1
     st.rerun()
-  if bz3.button("🔄 Tout voir", width="stretch"):
+  if bz3.button("🔄 Tout voir", use_container_width=True):
     st.session_state.nb_bougies_visibles = len(df_full)
     st.session_state.zoom_reset_seq += 1
     st.rerun()
-  if bz4.button("🔒 Figé" if st.session_state.zoom_pause_active else "🔓 Libre", width="stretch"):
+  if bz4.button("🔒 Figé" if st.session_state.zoom_pause_active else "🔓 Libre", use_container_width=True):
     st.session_state.zoom_pause_active = not st.session_state.zoom_pause_active
     st.session_state.zoom_reset_seq += 1
     st.rerun()
@@ -1164,7 +1164,7 @@ def afficher_graphique_seul(cible: dict) -> None:
       unsafe_allow_html=True,
   )
 
-  fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.09, row_heights=[0.76, 0.24], subplot_titles=("Prix, SMC & Niveaux", "RSI (14)"))
+  fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.76, 0.24], subplot_titles=("Prix, SMC & Niveaux", "RSI (14)"))
   fig.add_trace(go.Candlestick(x=df_cible.index, open=df_cible["Open"], high=df_cible["High"], low=df_cible["Low"], close=df_cible["Close"], name="Prix", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")), row=1, col=1)
   if afficher_zones_smc:
     x0_z, x1_z = df_cible.index[max(0, len(df_cible) - 24)], df_cible.index[-1]
@@ -1172,7 +1172,7 @@ def afficher_graphique_seul(cible: dict) -> None:
       if zone:
         fig.add_shape(type="rect", x0=x0_z, x1=x1_z, y0=zone["low"], y1=zone["high"], line=dict(width=1.2, color=col), row=1, col=1)
     for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["tp2"], "#34d399", "TP2"), (cible["tp3"], "#10b981", "TP3")]:
-      fig.add_hline(y=yv, line_dash="dash", line_width=1.4, line_color=col, annotation_text=f"{lbl} {formater_prix(yv)}", row=1, col=1)
+      fig.add_hline(y=yv, line_dash="dash", line_width=1.4, line_color=col, annotation_text=f"{lbl} {formater_prix(yv)}", annotation_position="top left", row=1, col=1)
   if afficher_schema_ref and (fig_match["valide"] or afficher_schema_sous_seuil) and fig_match["candidat"] != "Structure libre" and len(df_cible) >= 36:
     fen_s = df_cible.tail(36)
     low_s, amp_s = float(fen_s["Low"].min()), max(float(fen_s["High"].max()) - float(fen_s["Low"].min()), 1e-9)
@@ -1187,8 +1187,19 @@ def afficher_graphique_seul(cible: dict) -> None:
   fig.add_trace(go.Scatter(x=df_cible.index, y=df_cible["RSI_14"], name="RSI", line=dict(color="#c084fc", width=1.8)), row=2, col=1)
   fig.add_hline(y=70, line_dash="dot", line_color="#f87171", row=2, col=1)
   fig.add_hline(y=30, line_dash="dot", line_color="#34d399", row=2, col=1)
-  fig.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", height=600, dragmode="pan", xaxis_rangeslider_visible=False, hovermode="x unified", uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}")
-  st.plotly_chart(fig, width="stretch", key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
+  fig.update_layout(
+      template="plotly_dark",
+      paper_bgcolor="#0b0f17",
+      plot_bgcolor="#111827",
+      height=600,
+      dragmode="pan",
+      xaxis_rangeslider_visible=False,
+      hovermode="x unified",
+      legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
+      margin=dict(l=48, r=12, t=68, b=36),
+      uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}",
+  )
+  st.plotly_chart(fig, use_container_width=True, key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
 
 
 auto_chiffres_actif = (vitesse_sec > 0) and (not st.session_state.zoom_pause_active)
@@ -1208,11 +1219,11 @@ if (donnees_graph := st.session_state.dernier_calcul_actif.get(actif_cible)) is 
   afficher_graphique_seul(donnees_graph)
 
 with st.expander("📐 Figures enregistrées (catalogue dédupliqué)", expanded=False):
-  st.dataframe(pd.DataFrame(CATALOGUE_FIGURES), width="stretch", hide_index=True)
+  st.dataframe(pd.DataFrame(CATALOGUE_FIGURES), use_container_width=True, hide_index=True)
 
 with st.expander("🤖 Journal virtuel & mémoire disque", expanded=False):
   if st.session_state.journal_virtuel:
-    st.dataframe(pd.DataFrame(st.session_state.journal_virtuel), width="stretch", hide_index=True)
+    st.dataframe(pd.DataFrame(st.session_state.journal_virtuel), use_container_width=True, hide_index=True)
   else:
     st.caption(f"Mémoire locale : {FICHIER_MEMOIRE.name}")
 
