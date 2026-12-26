@@ -517,6 +517,162 @@ def detecter_setup_ict_smc(df: pd.DataFrame) -> dict:
   }
 
 
+def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
+  """Applique les 4 concepts SMC de video_1.mp4 : FVG, Liquidity Sweep, BOS/CHoCH, Order Block."""
+  vide = {
+      "valide": False,
+      "sens": 0,
+      "fvg_zone": None,
+      "sweep_type": None,
+      "structure_evt": "Neutre",
+      "ob_zone": None,
+      "reversal_ok": False,
+      "resume": "SMC vidéo indisponible",
+  }
+  if df is None or len(df) < 16:
+    return vide
+
+  opens = df["Open"].to_numpy(dtype=float)
+  highs = df["High"].to_numpy(dtype=float)
+  lows = df["Low"].to_numpy(dtype=float)
+  closes = df["Close"].to_numpy(dtype=float)
+  corps = np.abs(closes - opens)
+
+  # 1. FVG récent (écart entre bougie i-2 et i)
+  fvg_zone = None
+  for i in range(len(df) - 1, max(2, len(df) - 14), -1):
+    if lows[i] > highs[i - 2]:
+      fvg_zone = {"sens": 1, "low": float(highs[i - 2]), "high": float(lows[i])}
+      break
+    if highs[i] < lows[i - 2]:
+      fvg_zone = {"sens": -1, "low": float(highs[i]), "high": float(lows[i - 2])}
+      break
+
+  # 2. Liquidity Sweep (equal highs / lows balayés par mèche puis rejet)
+  ref_high = float(np.max(highs[-14:-3]))
+  ref_low = float(np.min(lows[-14:-3]))
+  tol_h = max(abs(ref_high) * 0.0012, 1e-6)
+  tol_l = max(abs(ref_low) * 0.0012, 1e-6)
+  sweep_type = None
+  if np.max(highs[-3:]) > ref_high + tol_h * 0.3 and closes[-1] < ref_high:
+    sweep_type = "BSL_SWEEP"
+  elif np.min(lows[-3:]) < ref_low - tol_l * 0.3 and closes[-1] > ref_low:
+    sweep_type = "SSL_SWEEP"
+
+  # 3. BOS / CHoCH
+  prev_high = float(np.max(highs[-12:-2]))
+  prev_low = float(np.min(lows[-12:-2]))
+  if closes[-1] > prev_high:
+    structure_evt = "BOS_BULL"
+  elif closes[-1] < prev_low:
+    structure_evt = "BOS_BEAR"
+  elif sweep_type == "SSL_SWEEP" and closes[-1] > closes[-2]:
+    structure_evt = "CHoCH_BULL"
+  elif sweep_type == "BSL_SWEEP" and closes[-1] < closes[-2]:
+    structure_evt = "CHoCH_BEAR"
+  else:
+    structure_evt = "Neutre"
+
+  # 4. Order Block + bougie de retournement
+  ob_zone = None
+  for i in range(len(df) - 3, max(2, len(df) - 18), -1):
+    impulsion_h = float(np.max(highs[i + 1 : min(len(df), i + 5)])) - float(
+        lows[i]
+    )
+    if (
+        closes[i] < opens[i]
+        and corps[i] >= float(np.median(corps[max(0, i - 4) : i])) * 0.85
+        and impulsion_h > corps[i] * 1.4
+    ):
+      ob_zone = {"sens": 1, "low": float(lows[i]), "high": float(highs[i])}
+      break
+    impulsion_b = float(highs[i]) - float(
+        np.min(lows[i + 1 : min(len(df), i + 5)])
+    )
+    if (
+        closes[i] > opens[i]
+        and corps[i] >= float(np.median(corps[max(0, i - 4) : i])) * 0.85
+        and impulsion_b > corps[i] * 1.4
+    ):
+      ob_zone = {"sens": -1, "low": float(lows[i]), "high": float(highs[i])}
+      break
+
+  prix = float(closes[-1])
+  rev_bull = bool(closes[-1] > opens[-1] and closes[-1] >= closes[-2])
+  rev_bear = bool(closes[-1] < opens[-1] and closes[-1] <= closes[-2])
+
+  score_h = (
+      (1 if sweep_type == "SSL_SWEEP" else 0)
+      + (1 if structure_evt in ("BOS_BULL", "CHoCH_BULL") else 0)
+      + (
+          1
+          if (
+              fvg_zone
+              and fvg_zone["sens"] == 1
+              and prix <= fvg_zone["high"] * 1.003
+          )
+          else 0
+      )
+      + (
+          1
+          if (ob_zone and ob_zone["sens"] == 1 and prix <= ob_zone["high"] * 1.004)
+          else 0
+      )
+      + (1 if rev_bull else 0)
+  )
+  score_b = (
+      (1 if sweep_type == "BSL_SWEEP" else 0)
+      + (1 if structure_evt in ("BOS_BEAR", "CHoCH_BEAR") else 0)
+      + (
+          1
+          if (
+              fvg_zone
+              and fvg_zone["sens"] == -1
+              and prix >= fvg_zone["low"] * 0.997
+          )
+          else 0
+      )
+      + (
+          1
+          if (ob_zone and ob_zone["sens"] == -1 and prix >= ob_zone["low"] * 0.996)
+          else 0
+      )
+      + (1 if rev_bear else 0)
+  )
+
+  if score_h >= 2 and score_h > score_b:
+    return {
+        "valide": True,
+        "sens": 1,
+        "fvg_zone": fvg_zone,
+        "sweep_type": sweep_type,
+        "structure_evt": structure_evt,
+        "ob_zone": ob_zone,
+        "reversal_ok": rev_bull,
+        "resume": f"SMC Haussier ({structure_evt} / {sweep_type or 'OB+FVG'})",
+    }
+  if score_b >= 2 and score_b > score_h:
+    return {
+        "valide": True,
+        "sens": -1,
+        "fvg_zone": fvg_zone,
+        "sweep_type": sweep_type,
+        "structure_evt": structure_evt,
+        "ob_zone": ob_zone,
+        "reversal_ok": rev_bear,
+        "resume": f"SMC Baissier ({structure_evt} / {sweep_type or 'OB+FVG'})",
+    }
+
+  return {
+      **vide,
+      "fvg_zone": fvg_zone,
+      "sweep_type": sweep_type,
+      "structure_evt": structure_evt,
+      "ob_zone": ob_zone,
+      "resume": f"SMC neutre ({structure_evt})",
+  }
+
+
 def analyser_setup_3_bougies(df: pd.DataFrame) -> dict:
   """Reproduit le setup 'JUSTE TROIS BOUGIES' (balayage, rejet, confirmation + 2.0R)."""
   vide = {
@@ -537,7 +693,6 @@ def analyser_setup_3_bougies(df: pd.DataFrame) -> dict:
   closes = df["Close"].to_numpy(dtype=float)
   idx = df.index
 
-  # Haussier : bougie -3 passe sous creux, -2 rejette et clôture au-dessus, -1 verte franche
   creux_ref = float(np.min(lows[-9:-3]))
   b1_low, b2_low, b3_low = float(lows[-3]), float(lows[-2]), float(lows[-1])
   b2_close, b3_close = float(closes[-2]), float(closes[-1])
@@ -567,7 +722,6 @@ def analyser_setup_3_bougies(df: pd.DataFrame) -> dict:
         "resume": "3 bougies haussier (2.0R)",
     }
 
-  # Symétrique baissier : bougie -3 passe au-dessus sommet, -2 rejette, -1 rouge franche
   sommet_ref = float(np.max(highs[-9:-3]))
   b1_high, b2_high, b3_high = (
       float(highs[-3]),
@@ -821,7 +975,9 @@ def _clamp_y(y: int, h: int, margin_top: int, margin_bot: int = 24) -> int:
   return max(margin_top, min(h - margin_bot, int(y)))
 
 
-def trancher_verdict_unique(cible: dict, spread_val: float = 0.0) -> dict:
+def trancher_verdict_unique(
+    cible: dict, spread_val: float = 0.0, mode_actif: bool = False
+) -> dict:
   est_hausse = bool(cible["est_hausse"])
   sens_txt = "ACHETER" if est_hausse else "VENDRE"
   sv = cible.get("suivi_virtuel", {})
@@ -846,12 +1002,24 @@ def trancher_verdict_unique(cible: dict, spread_val: float = 0.0) -> dict:
     }
 
   gain_brut = abs(float(cible["tp1"]) - float(cible["entree"]))
-  spread_ok = gain_brut > float(spread_val) * 1.2 if spread_val > 0 else True
-  aligne_1d = cible.get("alignement_txt") != "CONTRE-SENS (1j)"
+  spread_ok = (
+      (gain_brut > float(spread_val) * 0.4)
+      if (mode_actif and spread_val > 0)
+      else (gain_brut > float(spread_val) * 1.2 if spread_val > 0 else True)
+  )
+  aligne_1d = (
+      True
+      if mode_actif
+      else (cible.get("alignement_txt") != "CONTRE-SENS (1j)")
+  )
+  timing_ok = bool(
+      t_info.get("bon_moment")
+      or (mode_actif and cible.get("signal_valide_prix", True))
+  )
 
   if (
       cible.get("signal_confirme")
-      and t_info.get("bon_moment")
+      and timing_ok
       and spread_ok
       and (aligne_1d or cible.get("liq", {}).get("retournement_rapide"))
   ):
@@ -860,15 +1028,17 @@ def trancher_verdict_unique(cible: dict, spread_val: float = 0.0) -> dict:
         "short": sens_txt,
         "couleur": "#10b981" if est_hausse else "#ef4444",
         "symbole_pt": "triangle-up" if est_hausse else "triangle-down",
-        "raison": "Sens, timing, spread et structure alignés",
+        "raison": (
+            "Mode actif : setup SMC / structure détecté"
+            if mode_actif
+            else "Sens, timing, spread et structure alignés"
+        ),
     }
 
   raisons = []
   if not cible.get("signal_confirme"):
-    raisons.append(
-        "confirmation 3 bougies / ICT / piège / trendline absente"
-    )
-  if not t_info.get("bon_moment"):
+    raisons.append("confirmation 3 bougies / SMC / piège / trendline absente")
+  if not timing_ok:
     raisons.append("timing non prêt")
   if not spread_ok:
     raisons.append("TP1 trop proche du spread")
@@ -1679,6 +1849,12 @@ mode_lecture_journee = st.sidebar.selectbox(
     ],
     0,
 )
+mode_signaux_choix = st.sidebar.selectbox(
+    "Mode signaux",
+    ["Actif (plus d'entrées)", "Strict (filtré 1j + spread)"],
+    0,
+)
+mode_actif_signaux = mode_signaux_choix.startswith("Actif")
 horizon_choix = st.sidebar.selectbox(
     "Bougies graphique",
     ["5m (scalp XTB)", "15m (rapide)", "1h (moyen)", "1d (journalier)"],
@@ -1898,6 +2074,7 @@ def calculer_actif_auto(
       df_g, prix_g, atr_g, seuil_schema_pct=seuil_schema_pct
   )
   ict = detecter_setup_ict_smc(df_g)
+  smc_video = analyser_concepts_smc_video(df_g)
   setup_3b = analyser_setup_3_bougies(df_g)
   piege_ict = analyser_piege_choch_bos(df_g)
   tl = analyser_trendline_regles(df_g)
@@ -1906,6 +2083,8 @@ def calculer_actif_auto(
   hausse_b, bougies_val, trois_val = evaluer_3_bougies_persistant(
       df_g, liq["sens_brut"], simuler_3_3
   )
+  if mode_actif_signaux and smc_video["valide"]:
+    hausse_b = smc_video["sens"] == 1
   trois_validees = bool(trois_val)
   biais_j = journee_info["biais_jour"]
   aligne_journee = True if biais_j is None else (bool(biais_j) == bool(hausse_b))
@@ -1986,6 +2165,9 @@ def calculer_actif_auto(
   ict_valide = (ict["ssl_sweep"] and hausse_b) or (
       ict["bsl_sweep"] and not hausse_b
   )
+  smc_video_valide = bool(
+      smc_video["valide"] and ((smc_video["sens"] == 1) == hausse_b)
+  )
   setup_3b_valide = bool(
       setup_3b["valide"] and ((setup_3b["sens"] == 1) == hausse_b)
   )
@@ -2005,10 +2187,12 @@ def calculer_actif_auto(
       and (
           trois_validees
           or setup_3b_valide
+          or smc_video_valide
           or liq["retournement_rapide"]
           or ict_valide
           or piege_valide
           or tl_valide
+          or mode_actif_signaux
       )
   )
   risque_v = reservoir * (risque_pct / 100.0)
@@ -2042,6 +2226,7 @@ def calculer_actif_auto(
       "trois_validees": trois_validees,
       "liq": liq,
       "ict": ict,
+      "smc_video": smc_video,
       "setup_3b": setup_3b,
       "piege_ict": piege_ict,
       "trendline": tl,
@@ -2059,7 +2244,7 @@ def calculer_actif_auto(
       "bt_info": bt_info,
   }
   resultat["verdict_info"] = trancher_verdict_unique(
-      resultat, spread_val=spread_val
+      resultat, spread_val=spread_val, mode_actif=mode_actif_signaux
   )
   return resultat
 
@@ -2145,6 +2330,7 @@ def afficher_chiffres_live() -> dict:
   j_info = cible_courante["journee_info"]
   liq_info = cible_courante["liq"]
   ict_info = cible_courante["ict"]
+  smc_vid = cible_courante["smc_video"]
   setup_3b = cible_courante["setup_3b"]
   piege_info = cible_courante["piege_ict"]
   tl_info = cible_courante["trendline"]
@@ -2175,8 +2361,8 @@ def afficher_chiffres_live() -> dict:
       f'<div class="{classe_timing}">⏱️ <b>Timing :</b>'
       f" {t_info['verdict_timing']} | 🧪 <b>Essais ({bt_info['essais']}) :</b>"
       f" TP1 {bt_info['tp1_pct']}% / Stop {bt_info['stop_pct']}% | 🕯️"
-      f" <b>3B :</b> {setup_3b['resume']} | 🧠 <b>ICT :</b>"
-      f" {ict_info['setup_ict']} | 🎯 <b>Piège :</b> {piege_info['resume']} |"
+      f" <b>3B :</b> {setup_3b['resume']} | 🧠 <b>SMC Vidéo :</b>"
+      f" {smc_vid['resume']} | 🎯 <b>Piège :</b> {piege_info['resume']} |"
       f" 📐 <b>Trendline :</b> {tl_info['resume']}</div>",
       unsafe_allow_html=True,
   )
@@ -2272,6 +2458,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
 
   liq_info = cible_courante["liq"]
   ict_info = cible_courante["ict"]
+  smc_vid = cible_courante["smc_video"]
   setup_3b = cible_courante["setup_3b"]
   piege_info = cible_courante["piege_ict"]
   tl_info = cible_courante["trendline"]
@@ -2305,10 +2492,9 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       f" <b>{formater_prix(stop_auto)}</b> | TP1:"
       f" <b>{formater_prix(tp1_auto)}</b> | TP2:"
       f" <b>{formater_prix(tp2_auto)}</b> | TP3:"
-      f" <b>{formater_prix(tp3_auto)}</b> | 3B:"
-      f" <b>{setup_3b['resume']}</b> | Piège:"
-      f" <b>{piege_info['resume']}</b> | Trendline:"
-      f" <b>{tl_info['resume']}</b></span></div>",
+      f" <b>{formater_prix(tp3_auto)}</b> | SMC Vidéo:"
+      f" <b>{smc_vid['resume']}</b> | 3B:"
+      f" <b>{setup_3b['resume']}</b></span></div>",
       unsafe_allow_html=True,
   )
 
@@ -2318,7 +2504,7 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
       shared_xaxes=True,
       vertical_spacing=0.09,
       row_heights=[0.76, 0.24],
-      subplot_titles=("Prix, 3 Bougies, Piège CHoCH/BOS & Niveaux", "RSI (14)"),
+      subplot_titles=("Prix, SMC Vidéo, 3 Bougies & Niveaux", "RSI (14)"),
   )
 
   fig.add_trace(
@@ -2371,6 +2557,32 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
   if afficher_zones_smc:
     x0_zone = df_cible.index[max(0, len(df_cible) - 24)]
     x1_zone = df_cible.index[-1]
+    if smc_vid.get("ob_zone"):
+      obz = smc_vid["ob_zone"]
+      fig.add_shape(
+          type="rect",
+          x0=x0_zone,
+          x1=x1_zone,
+          y0=obz["low"],
+          y1=obz["high"],
+          fillcolor="rgba(59, 130, 246, 0.16)",
+          line=dict(width=1.3, color="#60a5fa"),
+          row=1,
+          col=1,
+      )
+    if smc_vid.get("fvg_zone"):
+      fvgz = smc_vid["fvg_zone"]
+      fig.add_shape(
+          type="rect",
+          x0=x0_zone,
+          x1=x1_zone,
+          y0=fvgz["low"],
+          y1=fvgz["high"],
+          fillcolor="rgba(167, 139, 250, 0.15)",
+          line=dict(width=1.1, dash="dot", color="#a78bfa"),
+          row=1,
+          col=1,
+      )
     if piege_info.get("liq_zone"):
       lz = piege_info["liq_zone"]
       fig.add_shape(
@@ -2381,37 +2593,6 @@ def afficher_graphique_seul(cible_courante: dict) -> None:
           y1=lz["high"],
           fillcolor="rgba(239, 68, 68, 0.14)",
           line=dict(width=1.2, dash="dash", color="#f87171"),
-          row=1,
-          col=1,
-      )
-    if piege_info.get("zone_protegee"):
-      zp = piege_info["zone_protegee"]
-      fig.add_shape(
-          type="rect",
-          x0=x0_zone,
-          x1=x1_zone,
-          y0=zp["low"],
-          y1=zp["high"],
-          fillcolor="rgba(59, 130, 246, 0.16)",
-          line=dict(width=1.4, color="#60a5fa"),
-          row=1,
-          col=1,
-      )
-    if ict_info.get("fvg"):
-      fvg = ict_info["fvg"]
-      c_fvg = (
-          "rgba(16, 185, 129, 0.14)"
-          if fvg["type"] == "BULL"
-          else "rgba(239, 68, 68, 0.14)"
-      )
-      fig.add_shape(
-          type="rect",
-          x0=x0_zone,
-          x1=x1_zone,
-          y0=fvg["low"],
-          y1=fvg["high"],
-          fillcolor=c_fvg,
-          line=dict(width=1, dash="dot", color="#a78bfa"),
           row=1,
           col=1,
       )
@@ -2764,6 +2945,7 @@ def afficher_lexique_sigles() -> None:
             <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
             <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
             <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
+            <tr><td><b>SMC Vidéo</b></td><td>FVG, Liquidity Sweep, BOS/CHoCH et Order Block</td></tr>
             <tr><td><b>3 Bougies (2.0R)</b></td><td>Balayage creux/sommet → rejet → clôture bougie 3</td></tr>
             <tr><td><b>Piège CHoCH+BOS</b></td><td>Balayage liquidité ($$$) puis entrée sur sommet/creux protégé</td></tr>
             <tr><td><b>Trendline 3 touches</b></td><td>Ligne sur mèches validée au 3e rejet ou clôture corps</td></tr>
