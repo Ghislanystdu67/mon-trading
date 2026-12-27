@@ -465,6 +465,29 @@ def charger_donnees(
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
 
 
+def calculer_moyenne_veille(df_veille: pd.DataFrame) -> dict:
+  if df_veille is None or df_veille.empty:
+    return {"valide": False, "mid_j1": None, "close_moy_j1": None, "vwap_j1": None}
+  high_j1 = float(df_veille["High"].max())
+  low_j1 = float(df_veille["Low"].min())
+  mid_j1 = 0.5 * (high_j1 + low_j1)
+  close_moy_j1 = float(pd.to_numeric(df_veille["Close"], errors="coerce").mean())
+  vols = (
+      pd.to_numeric(df_veille["Volume"], errors="coerce")
+      if "Volume" in df_veille.columns
+      else pd.Series(np.ones(len(df_veille)), index=df_veille.index)
+  ).fillna(1.0)
+  vols = vols.where(vols > 0, 1.0)
+  typical = (df_veille["High"] + df_veille["Low"] + df_veille["Close"]) / 3.0
+  vwap_j1 = float((typical * vols).sum() / max(float(vols.sum()), 1e-9))
+  return {
+      "valide": True,
+      "mid_j1": mid_j1,
+      "close_moy_j1": close_moy_j1,
+      "vwap_j1": vwap_j1,
+  }
+
+
 def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> dict:
   vide = {
       "valide": False,
@@ -474,6 +497,7 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
       "val": None,
       "high_j1": None,
       "low_j1": None,
+      "moy_veille": {"valide": False, "mid_j1": None, "close_moy_j1": None, "vwap_j1": None},
       "df_veille": pd.DataFrame(),
       "bins_prix": [],
       "bins_vol": [],
@@ -499,6 +523,7 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
   if high_v <= low_v:
     return vide
 
+  moy_v = calculer_moyenne_veille(df_v)
   vols = (
       pd.to_numeric(df_v["Volume"], errors="coerce")
       if "Volume" in df_v.columns
@@ -568,6 +593,7 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
   else:
     pos_va = "Dans Value Area"
 
+  mid_txt = f" | Moy {formater_prix(moy_v['mid_j1'])}" if moy_v["valide"] else ""
   return {
       "valide": True,
       "date_veille": str(date_veille),
@@ -576,13 +602,14 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
       "val": val,
       "high_j1": high_v,
       "low_j1": low_v,
+      "moy_veille": moy_v,
       "df_veille": df_v,
       "bins_prix": centers.tolist(),
       "bins_vol": hist.tolist(),
       "rejet_sens": rejet_sens,
       "niveau_rejet": niveau_rejet,
       "position_va": pos_va,
-      "resume": f"J-1 {date_veille} | POC {formater_prix(poc)} | VAH {formater_prix(vah)} | VAL {formater_prix(val)}",
+      "resume": f"J-1 {date_veille} | POC {formater_prix(poc)} | VAH {formater_prix(vah)} | VAL {formater_prix(val)}{mid_txt}",
   }
 
 
@@ -873,6 +900,80 @@ def analyser_trendline_regles(df: pd.DataFrame) -> dict:
   return rh if rh["touches"] >= rb["touches"] else rb
 
 
+def normaliser_plan_avec_video_et_veille(
+    est_hausse: bool,
+    prix_act: float,
+    entree: float,
+    stop: float,
+    tp1: float,
+    tp2: float,
+    tp3: float,
+    vp_veille: dict | None = None,
+    smc_video: dict | None = None,
+    setup_3b: dict | None = None,
+) -> tuple[float, float, float, float, float, float, str]:
+  prix_act = max(float(prix_act), 1e-9)
+  vp = vp_veille or {}
+  smc = smc_video or {}
+  s3b = setup_3b or {}
+  moy = vp.get("moy_veille") or {}
+  mid_j1 = moy.get("mid_j1")
+
+  val_j1 = vp.get("val")
+  vah_j1 = vp.get("vah")
+  poc_j1 = vp.get("poc")
+  high_j1 = vp.get("high_j1")
+  low_j1 = vp.get("low_j1")
+
+  sens_cible = 1 if est_hausse else -1
+  valide_video = bool(
+      (smc.get("valide") and smc.get("sens") == sens_cible)
+      or (s3b.get("valide") and s3b.get("sens") == sens_cible)
+      or (vp.get("valide") and vp.get("rejet_sens") == sens_cible)
+  )
+
+  if est_hausse:
+    entree_n = float(entree)
+    if isinstance(val_j1, (int, float)) and val_j1 > 0 and isinstance(mid_j1, (int, float)) and prix_act <= mid_j1:
+      entree_n = min(entree_n, prix_act)
+    stop_n = float(stop)
+    if stop_n >= entree_n:
+      stop_n = max(1e-9, entree_n - max(abs(float(tp1) - entree_n) * 0.5, prix_act * 0.0025))
+    if isinstance(low_j1, (int, float)) and 0 < float(low_j1) < entree_n:
+      stop_n = min(stop_n, float(low_j1))
+
+    cibles_haut = [
+        float(v)
+        for v in (poc_j1, vah_j1, high_j1, tp1, tp2, tp3)
+        if isinstance(v, (int, float)) and float(v) > entree_n
+    ]
+    tp3_n = max(cibles_haut) if cibles_haut else entree_n + max(entree_n - stop_n, prix_act * 0.004) * 1.8
+    tp1_n = entree_n + (tp3_n - entree_n) * 0.40
+    tp2_n = entree_n + (tp3_n - entree_n) * 0.72
+    note = "Vidéo OK + bas J-1" if valide_video else "Moyenne J-1 (attente confirm. vidéo)"
+    return entree_n, stop_n, tp1_n, tp2_n, tp3_n, tp3_n, note
+
+  entree_n = max(float(entree), prix_act)
+  if isinstance(vah_j1, (int, float)) and vah_j1 > 0 and isinstance(mid_j1, (int, float)) and prix_act >= mid_j1:
+    entree_n = max(entree_n, prix_act)
+  stop_n = float(stop)
+  if stop_n <= entree_n:
+    stop_n = entree_n + max(abs(entree_n - float(tp1)) * 0.5, prix_act * 0.0025)
+  if isinstance(high_j1, (int, float)) and float(high_j1) > entree_n:
+    stop_n = max(stop_n, float(high_j1))
+
+  cibles_bas = [
+      float(v)
+      for v in (poc_j1, val_j1, low_j1, tp1, tp2, tp3)
+      if isinstance(v, (int, float)) and 0 < float(v) < entree_n
+  ]
+  tp3_n = min(cibles_bas) if cibles_bas else max(1e-9, entree_n - max(stop_n - entree_n, prix_act * 0.004) * 1.8)
+  tp1_n = entree_n - (entree_n - tp3_n) * 0.40
+  tp2_n = entree_n - (entree_n - tp3_n) * 0.72
+  note = "Vidéo OK + haut J-1" if valide_video else "Moyenne J-1 (attente confirm. vidéo)"
+  return entree_n, stop_n, tp1_n, tp2_n, tp3_n, tp3_n, note
+
+
 def _clamp_y(y: int, h: int, margin_top: int, margin_bot: int = 24) -> int:
   return max(margin_top, min(h - margin_bot, int(y)))
 
@@ -963,20 +1064,8 @@ def auditer_bougies_graphique(
     seuil_atr_stop: float = 0.85,
 ) -> dict:
   if df is None or len(df) < 25:
-    return {
-        "essais": 0,
-        "gagnes": 0,
-        "perdus": 0,
-        "taux_reussite": 0.0,
-        "stop_trop_court": 0,
-        "mauvaise_entree": 0,
-        "marqueurs": [],
-    }
-  opens = df["Open"].to_numpy(dtype=float)
-  highs = df["High"].to_numpy(dtype=float)
-  lows = df["Low"].to_numpy(dtype=float)
-  closes = df["Close"].to_numpy(dtype=float)
-  idx_arr = df.index
+    return {"essais": 0, "gagnes": 0, "perdus": 0, "taux_reussite": 0.0, "stop_trop_court": 0, "mauvaise_entree": 0, "marqueurs": []}
+  opens, highs, lows, closes, idx_arr = df["Open"].to_numpy(dtype=float), df["High"].to_numpy(dtype=float), df["Low"].to_numpy(dtype=float), df["Close"].to_numpy(dtype=float), df.index
   atr_s = AverageTrueRange(high=df["High"], low=df["Low"], close=df["Close"], window=min(14, len(df))).average_true_range()
   essais = gagnes = perdus = stop_trop_court = mauvaise_entree = 0
   marqueurs = []
@@ -1210,15 +1299,28 @@ def construire_carte_niveaux(cible: dict, titre_gauche: str, avec_journee: bool 
     vp = cible.get("vp_veille", {})
     if vp.get("valide"):
       sens_j = "HAUSSE" if cible.get("est_hausse") else "BAISSE"
+      moy = vp.get("moy_veille") or {}
+      mid_txt = formater_prix(moy["mid_j1"]) if moy.get("mid_j1") is not None else "N/A"
+      note_plan = cible.get("note_plan", "")
+      sens_txt = (
+          "Acheter en bas (VAL / rejet) → viser le haut (POC / VAH / TP3)"
+          if cible.get("est_hausse")
+          else "Vendre en haut (VAH / rejet) → viser le bas (POC / VAL / TP3)"
+      )
       chips_extra = (
           '<div class="chips">'
           f'<div class="chip">📊 <b>Sens journée :</b> {sens_j}</div>'
+          f'<div class="chip">⚖️ <b>Moy. J-1 :</b> {mid_txt}</div>'
           f'<div class="chip">🧲 <b>Plus vendu / POC J-1 :</b> {formater_prix(vp["poc"])}</div>'
           f'<div class="chip">📈 <b>Zone haute (VAH J-1) :</b> {formater_prix(vp["vah"])}</div>'
           f'<div class="chip">📉 <b>Zone basse (VAL J-1) :</b> {formater_prix(vp["val"])}</div>'
           f'<div class="chip">🔺 <b>Haut J-1 :</b> {formater_prix(vp["high_j1"])}</div>'
           f'<div class="chip">🔻 <b>Bas J-1 :</b> {formater_prix(vp["low_j1"])}</div>'
           "</div>"
+          f'<div style="font-size:0.84rem;color:#93c5fd;margin-top:6px;">'
+          f'💡 <b>Idée journée :</b> {sens_txt}'
+          f'{" • <b>" + note_plan + "</b>" if note_plan else ""}'
+          f'</div>'
       )
   return (
       '<div class="box-chart-hdr">'
@@ -1483,7 +1585,19 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     tp1_v = entree_v + (tp3_v - entree_v) * 0.45
     tp2_v = entree_v + (tp3_v - entree_v) * 0.75
 
-  sortie_v = tp3_v
+  entree_v, stop_v, tp1_v, tp2_v, tp3_v, sortie_v, note_plan = normaliser_plan_avec_video_et_veille(
+      est_hausse=hausse_b,
+      prix_act=prix_v,
+      entree=entree_v,
+      stop=stop_v,
+      tp1=tp1_v,
+      tp2=tp2_v,
+      tp3=tp3_v,
+      vp_veille=vp_veille,
+      smc_video=smc_video,
+      setup_3b=setup_3b,
+  )
+
   signal_valide_prix = (stop_v < prix_v) if hausse_b else (stop_v > prix_v)
   signal_confirme = bool(
       signal_valide_prix
@@ -1523,6 +1637,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       "source_prix": f"Yahoo + offset {offset:+.2f}" if offset != 0.0 else "Yahoo Finance direct",
       "prix": prix_v, "prix_yahoo": prix_yahoo_courant,
       "entree": entree_v, "sortie": sortie_v, "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "stop": stop_v,
+      "note_plan": note_plan,
       "qte": risque_v / risque_u, "risque_eur": risque_v,
       "gain_eur": risque_v * (max(0.0, abs(tp1_v - entree_v) - spread_val) / risque_u),
       "est_hausse": hausse_b, "signal_confirme": signal_confirme, "signal_valide_prix": signal_valide_prix,
@@ -1638,6 +1753,7 @@ def afficher_captures_annotees(cible: dict) -> None:
 
 def afficher_legende_pie(avec_vp: bool = False) -> None:
   vp_txt = (
+      " • <b>Moy. J-1</b> : milieu haut/bas de la veille"
       " • <b>POC J-1</b> : prix le plus échangé hier (aimant)"
       " • <b>VAH / VAL J-1</b> : haut/bas de la zone de 70 % du volume d'hier"
       " • <b>Profil J-1</b> : histogramme du volume par niveau"
@@ -1783,6 +1899,9 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
 
   for yv, col, lbl in [(vp["vah"], "#38bdf8", "VAH J-1"), (vp["poc"], "#facc15", "POC J-1"), (vp["val"], "#a78bfa", "VAL J-1")]:
     ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, width=1.6)
+  moy = vp.get("moy_veille") or {}
+  if moy.get("mid_j1") is not None:
+    ajouter_niveau_droit(fig_vp, float(moy["mid_j1"]), "MOY J-1", "#f59e0b", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.2)
   for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["sortie"], "#10b981", "SORTIE")]:
     ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, dash="dot", width=1.2)
 
@@ -1869,6 +1988,7 @@ with st.expander("📖 Lexique des sigles", expanded=False):
         <thead><tr><th>Sigle</th><th>Signification</th></tr></thead>
         <tbody>
           <tr><td><b>POC / VAH / VAL</b></td><td>Point of Control &amp; bornes haute/basse de la Value Area (70% volume J-1)</td></tr>
+          <tr><td><b>Moy. J-1</b></td><td>Milieu (Haut + Bas) / 2 de la journée précédente</td></tr>
           <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
           <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
           <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
