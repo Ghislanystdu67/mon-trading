@@ -125,7 +125,7 @@ st.markdown(
     <style>
       .stApp { background-color: #0b0f17; color: #f1f5f9; }
       section[data-testid="stSidebar"] { background-color: #111827; border-right: 1px solid #1f2937; }
-      .block-container { padding-top: 0.65rem; padding-bottom: 2rem; padding-left: 0.65rem; padding-right: 0.65rem; max-width: 100%; }
+      .block-container { padding-top: 0.55rem; padding-bottom: 2rem; padding-left: 0.25rem; padding-right: 0.25rem; max-width: 100%; }
       .box-signal { background: #131b2e; border: 1px solid #24324d; border-radius: 14px; padding: 12px 14px; margin: 6px 0 12px 0; }
       .box-brief { background: #121c33; border: 1px solid #3b82f6; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; font-size: 0.9rem; }
       .box-timing-go { background: rgba(16, 185, 129, 0.14); border: 1px solid #10b981; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; color: #d1fae5; font-size: 0.92rem; }
@@ -1508,7 +1508,7 @@ def afficher_graphique_seul(cible: dict) -> None:
       unsafe_allow_html=True,
   )
 
-  fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.08, row_heights=[0.76, 0.24], subplot_titles=("Prix, SMC & Niveaux", "RSI (14)"))
+  fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.07, row_heights=[0.79, 0.21], subplot_titles=("Prix, SMC & Niveaux", "RSI (14)"))
   fig.add_trace(go.Candlestick(x=df_cible.index, open=df_cible["Open"], high=df_cible["High"], low=df_cible["Low"], close=df_cible["Close"], name="Prix", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")), row=1, col=1)
   if afficher_zones_smc:
     x0_z, x1_z = df_cible.index[max(0, len(df_cible) - 24)], df_cible.index[-1]
@@ -1541,12 +1541,12 @@ def afficher_graphique_seul(cible: dict) -> None:
       template="plotly_dark",
       paper_bgcolor="#0b0f17",
       plot_bgcolor="#111827",
-      height=600,
+      height=820,
       dragmode="pan",
       xaxis_rangeslider_visible=False,
       hovermode="x unified",
       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=48, r=155, t=68, b=36),
+      margin=dict(l=42, r=140, t=68, b=34),
       uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}",
   )
   st.plotly_chart(fig, use_container_width=True, key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
@@ -1565,7 +1565,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
       f"### 📦 Graphique supplémentaire — M30 Sessions & Volume Profile J-1 ({vp['date_veille']}) • **{sens_prob}** • *{cible.get('badge_fig_m30', 'Neutre')}*"
   )
   df_v = df_30.tail(min(len(df_30), 160))
-  fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.78, 0.22], horizontal_spacing=0.02)
+  fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.82, 0.18], horizontal_spacing=0.02)
   fig_vp.add_trace(
       go.Candlestick(
           x=df_v.index, open=df_v["Open"], high=df_v["High"], low=df_v["Low"], close=df_v["Close"],
@@ -1596,9 +1596,9 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
   )
   fig_vp.update_layout(
       template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827",
-      height=440, xaxis_rangeslider_visible=False,
+      height=650, xaxis_rangeslider_visible=False,
       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=48, r=165, t=54, b=32),
+      margin=dict(l=42, r=140, t=54, b=32),
   )
   st.plotly_chart(fig_vp, use_container_width=True, key=f"chart_vp_{actif_cible}")
 
