@@ -205,7 +205,6 @@ st.markdown(
 def afficher_plotly_plein_ecran(
     fig: go.Figure, key: str, config: dict | None = None
 ) -> None:
-  fig.update_layout(width=None)
   cfg_plot = {
       "scrollZoom": True,
       "displayModeBar": True,
@@ -1633,7 +1632,6 @@ def afficher_graphique_seul(cible: dict) -> None:
           font=dict(size=8.5),
           bgcolor="rgba(15, 23, 42, 0.75)",
           tracegroupgap=6,
-          itemwidth=28,
       ),
       margin=dict(l=2, r=82, t=36, b=88),
       uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}",
@@ -1703,7 +1701,6 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
           font=dict(size=8.5),
           bgcolor="rgba(15, 23, 42, 0.75)",
           tracegroupgap=6,
-          itemwidth=28,
       ),
       margin=dict(l=2, r=86, t=34, b=88),
   )
