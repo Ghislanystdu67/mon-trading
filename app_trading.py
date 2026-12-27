@@ -488,6 +488,67 @@ def calculer_moyenne_veille(df_veille: pd.DataFrame) -> dict:
   }
 
 
+def calculer_frvp_structure(df: pd.DataFrame, est_hausse: bool, nb_bins: int = 24) -> dict:
+  """Fixed Range Volume Profile ancré sur la dernière jambe/structure (méthode vidéo)."""
+  vide = {
+      "valide": False,
+      "poc_structure": None,
+      "swing_low": None,
+      "swing_high": None,
+      "etat_retracement": "N/A",
+      "rejet_poc": False,
+      "resume": "FRVP indisponible",
+  }
+  if df is None or len(df) < 15:
+    return vide
+  fen = df.tail(min(len(df), 36)).copy()
+  low_s = float(fen["Low"].min())
+  high_s = float(fen["High"].max())
+  if high_s <= low_s:
+    return vide
+
+  vols = (
+      pd.to_numeric(fen["Volume"], errors="coerce")
+      if "Volume" in fen.columns
+      else pd.Series(np.ones(len(fen)), index=fen.index)
+  ).fillna(1.0).to_numpy(dtype=float)
+  vols = np.where(vols <= 0, 1.0, vols)
+
+  edges = np.linspace(low_s, high_s, nb_bins + 1)
+  centers = 0.5 * (edges[:-1] + edges[1:])
+  hist = np.zeros(nb_bins, dtype=float)
+  for i, (_, r) in enumerate(fen.iterrows()):
+    mask = (centers >= float(r["Low"])) & (centers <= float(r["High"]))
+    if not np.any(mask):
+      hist[int(np.argmin(np.abs(centers - float(r["Close"]))))] += vols[i]
+    else:
+      hist[mask] += vols[i] / float(np.sum(mask))
+
+  poc = float(centers[int(np.argmax(hist))])
+  prix = float(fen["Close"].iloc[-1])
+  tol = max((high_s - low_s) * 0.035, prix * 0.0015)
+  rejet_poc = bool(
+      abs(prix - poc) <= tol
+      and ((float(fen["Close"].iloc[-1]) >= float(fen["Open"].iloc[-1])) if est_hausse else (float(fen["Close"].iloc[-1]) <= float(fen["Open"].iloc[-1])))
+  )
+  if abs(prix - poc) <= tol:
+    etat = "Sur POC (réaction)" if rejet_poc else "Sur POC (attente réaction)"
+  elif est_hausse:
+    etat = "Retracement vers POC ↑" if prix > poc else "Sous POC (support)"
+  else:
+    etat = "Retracement vers POC ↓" if prix < poc else "Au-dessus POC (résistance)"
+
+  return {
+      "valide": True,
+      "poc_structure": poc,
+      "swing_low": low_s,
+      "swing_high": high_s,
+      "etat_retracement": etat,
+      "rejet_poc": rejet_poc,
+      "resume": f"POC FRVP {formater_prix(poc)} ({etat})",
+  }
+
+
 def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> dict:
   vide = {
       "valide": False,
@@ -909,11 +970,13 @@ def normaliser_plan_avec_video_et_veille(
     tp2: float,
     tp3: float,
     vp_veille: dict | None = None,
+    frvp_struct: dict | None = None,
     smc_video: dict | None = None,
     setup_3b: dict | None = None,
 ) -> tuple[float, float, float, float, float, float, str]:
   prix_act = max(float(prix_act), 1e-9)
   vp = vp_veille or {}
+  frvp = frvp_struct or {}
   smc = smc_video or {}
   s3b = setup_3b or {}
   moy = vp.get("moy_veille") or {}
@@ -924,17 +987,21 @@ def normaliser_plan_avec_video_et_veille(
   poc_j1 = vp.get("poc")
   high_j1 = vp.get("high_j1")
   low_j1 = vp.get("low_j1")
+  poc_struct = frvp.get("poc_structure")
 
   sens_cible = 1 if est_hausse else -1
   valide_video = bool(
       (smc.get("valide") and smc.get("sens") == sens_cible)
       or (s3b.get("valide") and s3b.get("sens") == sens_cible)
       or (vp.get("valide") and vp.get("rejet_sens") == sens_cible)
+      or (frvp.get("valide") and frvp.get("rejet_poc"))
   )
 
   if est_hausse:
     entree_n = float(entree)
-    if isinstance(val_j1, (int, float)) and val_j1 > 0 and isinstance(mid_j1, (int, float)) and prix_act <= mid_j1:
+    if isinstance(poc_struct, (int, float)) and 0 < float(poc_struct) <= prix_act * 1.003 and frvp.get("rejet_poc"):
+      entree_n = float(poc_struct)
+    elif isinstance(val_j1, (int, float)) and val_j1 > 0 and isinstance(mid_j1, (int, float)) and prix_act <= mid_j1:
       entree_n = min(entree_n, prix_act)
     stop_n = float(stop)
     if stop_n >= entree_n:
@@ -944,17 +1011,19 @@ def normaliser_plan_avec_video_et_veille(
 
     cibles_haut = [
         float(v)
-        for v in (poc_j1, vah_j1, high_j1, tp1, tp2, tp3)
+        for v in (poc_j1, vah_j1, high_j1, frvp.get("swing_high"), tp1, tp2, tp3)
         if isinstance(v, (int, float)) and float(v) > entree_n
     ]
     tp3_n = max(cibles_haut) if cibles_haut else entree_n + max(entree_n - stop_n, prix_act * 0.004) * 1.8
     tp1_n = entree_n + (tp3_n - entree_n) * 0.40
     tp2_n = entree_n + (tp3_n - entree_n) * 0.72
-    note = "Vidéo OK + bas J-1" if valide_video else "Moyenne J-1 (attente confirm. vidéo)"
+    note = "Vidéo FRVP OK + bas J-1" if valide_video else "Moyenne J-1 (attente confirm. vidéo)"
     return entree_n, stop_n, tp1_n, tp2_n, tp3_n, tp3_n, note
 
   entree_n = max(float(entree), prix_act)
-  if isinstance(vah_j1, (int, float)) and vah_j1 > 0 and isinstance(mid_j1, (int, float)) and prix_act >= mid_j1:
+  if isinstance(poc_struct, (int, float)) and float(poc_struct) >= prix_act * 0.997 and frvp.get("rejet_poc"):
+    entree_n = float(poc_struct)
+  elif isinstance(vah_j1, (int, float)) and vah_j1 > 0 and isinstance(mid_j1, (int, float)) and prix_act >= mid_j1:
     entree_n = max(entree_n, prix_act)
   stop_n = float(stop)
   if stop_n <= entree_n:
@@ -964,13 +1033,13 @@ def normaliser_plan_avec_video_et_veille(
 
   cibles_bas = [
       float(v)
-      for v in (poc_j1, val_j1, low_j1, tp1, tp2, tp3)
+      for v in (poc_j1, val_j1, low_j1, frvp.get("swing_low"), tp1, tp2, tp3)
       if isinstance(v, (int, float)) and 0 < float(v) < entree_n
   ]
   tp3_n = min(cibles_bas) if cibles_bas else max(1e-9, entree_n - max(stop_n - entree_n, prix_act * 0.004) * 1.8)
   tp1_n = entree_n - (entree_n - tp3_n) * 0.40
   tp2_n = entree_n - (entree_n - tp3_n) * 0.72
-  note = "Vidéo OK + haut J-1" if valide_video else "Moyenne J-1 (attente confirm. vidéo)"
+  note = "Vidéo FRVP OK + haut J-1" if valide_video else "Moyenne J-1 (attente confirm. vidéo)"
   return entree_n, stop_n, tp1_n, tp2_n, tp3_n, tp3_n, note
 
 
@@ -1294,6 +1363,8 @@ def construire_bande_niveaux(cible: dict) -> str:
 def construire_carte_niveaux(cible: dict, titre_gauche: str, avec_journee: bool = False) -> str:
   v_info = cible["verdict_info"]
   couleur_v = v_info["couleur"]
+  frvp = cible.get("frvp_struct", {})
+  poc_frvp_txt = formater_prix(frvp["poc_structure"]) if frvp.get("poc_structure") is not None else "N/A"
   chips_extra = ""
   if avec_journee:
     vp = cible.get("vp_veille", {})
@@ -1303,22 +1374,23 @@ def construire_carte_niveaux(cible: dict, titre_gauche: str, avec_journee: bool 
       mid_txt = formater_prix(moy["mid_j1"]) if moy.get("mid_j1") is not None else "N/A"
       note_plan = cible.get("note_plan", "")
       sens_txt = (
-          "Acheter en bas (VAL / rejet) → viser le haut (POC / VAH / TP3)"
+          "Structure HH/HL → retracement POC/VAL → acheter & viser haut (VAH / TP3)"
           if cible.get("est_hausse")
-          else "Vendre en haut (VAH / rejet) → viser le bas (POC / VAL / TP3)"
+          else "Structure LH/LL → retracement POC/VAH → vendre & viser bas (VAL / TP3)"
       )
       chips_extra = (
           '<div class="chips">'
           f'<div class="chip">📊 <b>Sens journée :</b> {sens_j}</div>'
+          f'<div class="chip">🎯 <b>POC FRVP :</b> {poc_frvp_txt}</div>'
           f'<div class="chip">⚖️ <b>Moy. J-1 :</b> {mid_txt}</div>'
-          f'<div class="chip">🧲 <b>Plus vendu / POC J-1 :</b> {formater_prix(vp["poc"])}</div>'
-          f'<div class="chip">📈 <b>Zone haute (VAH J-1) :</b> {formater_prix(vp["vah"])}</div>'
-          f'<div class="chip">📉 <b>Zone basse (VAL J-1) :</b> {formater_prix(vp["val"])}</div>'
+          f'<div class="chip">🧲 <b>POC J-1 :</b> {formater_prix(vp["poc"])}</div>'
+          f'<div class="chip">📈 <b>VAH J-1 :</b> {formater_prix(vp["vah"])}</div>'
+          f'<div class="chip">📉 <b>VAL J-1 :</b> {formater_prix(vp["val"])}</div>'
           f'<div class="chip">🔺 <b>Haut J-1 :</b> {formater_prix(vp["high_j1"])}</div>'
           f'<div class="chip">🔻 <b>Bas J-1 :</b> {formater_prix(vp["low_j1"])}</div>'
           "</div>"
           f'<div style="font-size:0.84rem;color:#93c5fd;margin-top:6px;">'
-          f'💡 <b>Idée journée :</b> {sens_txt}'
+          f'💡 <b>Idée vidéo + J-1 :</b> {sens_txt}'
           f'{" • <b>" + note_plan + "</b>" if note_plan else ""}'
           f'</div>'
       )
@@ -1328,6 +1400,7 @@ def construire_carte_niveaux(cible: dict, titre_gauche: str, avec_journee: bool 
       f'<span style="color:{couleur_v};font-weight:700;">VERDICT : {v_info["verdict"]}</span>'
       '<div class="chips">'
       f'<div class="chip">🎯 <b>Entrée :</b> {formater_prix(cible["entree"])}</div>'
+      f'<div class="chip">🧲 <b>POC FRVP :</b> {poc_frvp_txt}</div>'
       f'<div class="chip">🚪 <b>Sortie :</b> {formater_prix(cible["sortie"])}</div>'
       f'<div class="chip">🛑 <b>Stop :</b> {formater_prix(cible["stop"])}</div>'
       f'<div class="chip">🎯 <b>TP1 :</b> {formater_prix(cible["tp1"])}</div>'
@@ -1344,6 +1417,7 @@ def construire_decision_simple(cible: dict) -> dict:
   est_hausse = bool(cible["est_hausse"])
   sens_cible = 1 if est_hausse else -1
   vp = cible.get("vp_veille", {})
+  frvp = cible.get("frvp_struct", {})
   smc = cible.get("smc_video", {})
   s3b = cible.get("setup_3b", {})
   tl = cible.get("trendline", {})
@@ -1357,9 +1431,9 @@ def construire_decision_simple(cible: dict) -> dict:
   if biais_1j is not None and (1 if biais_1j else -1) == sens_cible:
     criteres_ok += 1
     details.append("1j aligné")
-  if vp.get("valide") and vp.get("rejet_sens") == sens_cible:
+  if (vp.get("valide") and vp.get("rejet_sens") == sens_cible) or frvp.get("rejet_poc"):
     criteres_ok += 1
-    details.append(vp.get("niveau_rejet", "VP J-1"))
+    details.append("POC FRVP/J-1")
   if smc.get("valide") and smc.get("sens") == sens_cible:
     criteres_ok += 1
     details.append("SMC")
@@ -1389,18 +1463,20 @@ def construire_decision_simple(cible: dict) -> dict:
     couleur_box = "#10b981" if verdict_short == "ACHETER" else "#ef4444"
   else:
     phrase = (
-        f"<b>NE RIEN FAIRE (ATTENDRE)</b> — Surveille l'entrée vers "
+        f"<b>NE RIEN FAIRE (ATTENDRE)</b> — Surveille le retracement vers POC / entrée "
         f"<b>{formater_prix(cible['entree'])}</b> (SL prévu : {formater_prix(cible['stop'])})"
     )
     couleur_box = "#f59e0b"
 
   resume_regles = ", ".join(details) if details else "signal de base"
+  etat_frvp = frvp.get("etat_retracement", "N/A")
   return {
       "html": (
           f'<div style="background:#0f172a;border:2px solid {couleur_box};'
           f'border-radius:12px;padding:12px 14px;margin:8px 0 12px 0;">'
           f'<div style="font-size:1rem;line-height:1.45;">🎯 {phrase}</div>'
           f'<div style="font-size:0.84rem;color:#94a3b8;margin-top:6px;">'
+          f'Vidéo FRVP : <b>{etat_frvp}</b> • '
           f'Confluence : <b>{criteres_ok}/{criteres_total}</b> ({resume_regles}) • '
           f'Ratio TP1 : <b>1:{rr_tp1:.2f}</b> • '
           f'Gain estimé TP1 : <b>+{cible["gain_eur"]:.2f} €</b> / '
@@ -1525,13 +1601,17 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
   vp_veille = calculer_volume_profile_veille(df_30)
 
   hausse_b = bool(liq["sens_brut"])
-  if vp_veille["valide"] and vp_veille["rejet_sens"] != 0:
+  if liq["biais_structure"] is not None:
+    hausse_b = bool(liq["biais_structure"])
+  elif vp_veille["valide"] and vp_veille["rejet_sens"] != 0:
     hausse_b = vp_veille["rejet_sens"] == 1
   elif mode_actif_signaux:
     if fig["candidat"] != "Structure libre" and fig["sens"] != 0:
       hausse_b = fig["sens"] == 1
     elif smc_video["valide"]:
       hausse_b = smc_video["sens"] == 1
+
+  frvp_struct = calculer_frvp_structure(df_g, hausse_b)
 
   c3 = df_g["Close"].iloc[-4:-1].to_numpy(dtype=float) if len(df_g) >= 5 else np.array([])
   o3 = df_g["Open"].iloc[-4:-1].to_numpy(dtype=float) if len(df_g) >= 5 else np.array([])
@@ -1549,7 +1629,18 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
   audit_g1 = auditer_bougies_graphique(df_g, cfg["mult_stop"], est_hausse_ref=hausse_b)
   audit_g2 = auditer_bougies_graphique(df_30, cfg["mult_stop"], est_hausse_ref=hausse_b)
 
-  if vp_veille["valide"] and vp_veille["rejet_sens"] != 0:
+  if frvp_struct["valide"] and frvp_struct["poc_structure"] is not None:
+    poc_s = float(frvp_struct["poc_structure"])
+    entree_v = poc_s if frvp_struct["rejet_poc"] else (min(prix_v, poc_s) if hausse_b else max(prix_v, poc_s))
+    if hausse_b:
+      stop_v = max(0.0001, min(float(frvp_struct["swing_low"]), entree_v - max(atr_g * 0.9, prix_v * 0.0025)))
+      tp3_v = max(float(frvp_struct["swing_high"]), vp_veille.get("vah") or entree_v, entree_v + max(atr_g * 1.8, prix_v * 0.006))
+    else:
+      stop_v = max(float(frvp_struct["swing_high"]), entree_v + max(atr_g * 0.9, prix_v * 0.0025))
+      tp3_v = max(0.0001, min(float(frvp_struct["swing_low"]), vp_veille.get("val") or entree_v, entree_v - max(atr_g * 1.8, prix_v * 0.006)))
+    tp1_v = entree_v + (tp3_v - entree_v) * 0.45
+    tp2_v = entree_v + (tp3_v - entree_v) * 0.75
+  elif vp_veille["valide"] and vp_veille["rejet_sens"] != 0:
     entree_v = prix_v
     poc_v, vah_v, val_v = float(vp_veille["poc"]), float(vp_veille["vah"]), float(vp_veille["val"])
     if hausse_b:
@@ -1558,14 +1649,6 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     else:
       stop_v = max(vah_v, prix_v + max(atr_g * 0.9, prix_v * 0.0025))
       tp3_v = max(0.0001, min(val_v, prix_v - max(atr_g * 1.8, prix_v * 0.006)))
-    tp1_v = entree_v + (tp3_v - entree_v) * 0.45
-    tp2_v = entree_v + (tp3_v - entree_v) * 0.75
-  elif fig["candidat"] != "Structure libre" and fig["sens"] == (1 if hausse_b else -1) and fig["entry_breakout"] is not None:
-    entree_v, stop_v, tp3_v = float(fig["entry_breakout"]), float(fig["sl_ref"]), float(fig["tp_proj"])
-    tp1_v = entree_v + (tp3_v - entree_v) * 0.45
-    tp2_v = entree_v + (tp3_v - entree_v) * 0.75
-  elif setup_3b["valide"] and (setup_3b["sens"] == 1) == hausse_b:
-    entree_v, stop_v, tp3_v = prix_v, float(setup_3b["stop_meche"]), float(setup_3b["objectif_2r"])
     tp1_v = entree_v + (tp3_v - entree_v) * 0.45
     tp2_v = entree_v + (tp3_v - entree_v) * 0.75
   else:
@@ -1594,6 +1677,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       tp2=tp2_v,
       tp3=tp3_v,
       vp_veille=vp_veille,
+      frvp_struct=frvp_struct,
       smc_video=smc_video,
       setup_3b=setup_3b,
   )
@@ -1603,6 +1687,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       signal_valide_prix
       and (
           trois_validees
+          or frvp_struct.get("rejet_poc")
           or (vp_veille["valide"] and vp_veille["rejet_sens"] == (1 if hausse_b else -1))
           or (setup_3b["valide"] and (setup_3b["sens"] == 1) == hausse_b)
           or (smc_video["valide"] and (smc_video["sens"] == 1) == hausse_b)
@@ -1632,7 +1717,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     badge_fig_m30 = f"Conflit ({fig_m30['nom']})"
 
   res = {
-      "df": df_g, "df_m30": df_30, "vp_veille": vp_veille, "journee_info": journee_info,
+      "df": df_g, "df_m30": df_30, "vp_veille": vp_veille, "frvp_struct": frvp_struct, "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
       "source_prix": f"Yahoo + offset {offset:+.2f}" if offset != 0.0 else "Yahoo Finance direct",
       "prix": prix_v, "prix_yahoo": prix_yahoo_courant,
@@ -1658,6 +1743,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       "tp1": float(tp1_v),
       "date_veille": vp_veille.get("date_veille", ""),
       "poc": vp_veille.get("poc"),
+      "poc_frvp": frvp_struct.get("poc_structure"),
       "vah": vp_veille.get("vah"),
       "val": vp_veille.get("val"),
       "position_va": vp_veille.get("position_va", "N/A"),
@@ -1673,6 +1759,7 @@ def afficher_brief_ouverture(symbole: str) -> None:
   if not brief:
     return
   poc_txt = formater_prix(brief["poc"]) if brief.get("poc") is not None else "N/A"
+  poc_frvp_txt = formater_prix(brief["poc_frvp"]) if brief.get("poc_frvp") is not None else "N/A"
   vah_txt = formater_prix(brief["vah"]) if brief.get("vah") is not None else "N/A"
   val_txt = formater_prix(brief["val"]) if brief.get("val") is not None else "N/A"
   st.markdown(
@@ -1685,7 +1772,7 @@ def afficher_brief_ouverture(symbole: str) -> None:
       f'Entrée : <b>{formater_prix(brief["entree"])}</b> | '
       f'Stop : <b>{formater_prix(brief["stop"])}</b> | '
       f'TP1 : <b>{formater_prix(brief["tp1"])}</b> | '
-      f'POC {poc_txt} • VAH {vah_txt} • VAL {val_txt}'
+      f'POC FRVP {poc_frvp_txt} • POC J-1 {poc_txt} • VAH {vah_txt} • VAL {val_txt}'
       f'</div>',
       unsafe_allow_html=True,
   )
@@ -1707,7 +1794,10 @@ def afficher_chiffres_live() -> dict:
     st.stop()
 
   marche = statut_marche_actif(actif_cible, maintenant_paris())
-  v_info, liq, smc_vid, setup_3b, tl, sv, bt, vp = cible["verdict_info"], cible["liq"], cible["smc_video"], cible["setup_3b"], cible["trendline"], cible["suivi_virtuel"], cible["bt_info"], cible["vp_veille"]
+  v_info, liq, smc_vid, setup_3b, tl, sv, bt, vp, frvp = (
+      cible["verdict_info"], cible["liq"], cible["smc_video"], cible["setup_3b"],
+      cible["trendline"], cible["suivi_virtuel"], cible["bt_info"], cible["vp_veille"], cible["frvp_struct"],
+  )
   a1, a2, aff = cible["audit_g1"], cible["audit_g2"], cible["affinage"]
   prix_act = cible["prix"]
 
@@ -1720,7 +1810,7 @@ def afficher_chiffres_live() -> dict:
   else:
     st.markdown(f'<div class="box-open">🟢 <b>{marche["label"]}</b></div>', unsafe_allow_html=True)
 
-  st.markdown(f'<div class="{"box-timing-go" if cible["timing_info"]["bon_moment"] else "box-timing-wait"}">⏱️ <b>Timing :</b> {cible["timing_info"]["verdict_timing"]} | 🧪 <b>Essais ({bt["essais"]}) :</b> TP1 {bt["tp1_pct"]}% / Stop {bt["stop_pct"]}% | 🧠 <b>SMC :</b> {smc_vid["resume"]} | 🕯️ <b>3B :</b> {setup_3b["resume"]} | 📐 <b>TL :</b> {tl["resume"]}</div>', unsafe_allow_html=True)
+  st.markdown(f'<div class="{"box-timing-go" if cible["timing_info"]["bon_moment"] else "box-timing-wait"}">⏱️ <b>Timing :</b> {cible["timing_info"]["verdict_timing"]} | 🧲 <b>FRVP :</b> {frvp["resume"]} | 🧪 <b>Essais ({bt["essais"]}) :</b> TP1 {bt["tp1_pct"]}% / Stop {bt["stop_pct"]}% | 🧠 <b>SMC :</b> {smc_vid["resume"]} | 🕯️ <b>3B :</b> {setup_3b["resume"]} | 📐 <b>TL :</b> {tl["resume"]}</div>', unsafe_allow_html=True)
   st.markdown(f'<div class="box-dual">🗓️ <b>1j :</b> {cible["journee_info"]["sens_txt"]} | ⏱️ <b>{horizon_choix} :</b> {cible["alignement_txt"]} | 📦 <b>VP J-1 :</b> {vp["resume"]} ({vp["niveau_rejet"]}) | 🤖 <b>Bilan :</b> {sv["wins"]}G / {sv["losses"]}P ({sv["statut"]})</div>', unsafe_allow_html=True)
   st.markdown(f'<div class="box-dual">🔎 <b>Audit G1 ({cfg["intervalle"]}) :</b> {a1["taux_reussite"]}% ({a1["gagnes"]}G/{a1["perdus"]}P, SL court {a1["stop_trop_court"]}, entrée KO {a1["mauvaise_entree"]}) | <b>Audit G2 (M30) :</b> {a2["taux_reussite"]}% ({a2["gagnes"]}G/{a2["perdus"]}P, SL court {a2["stop_trop_court"]}, entrée KO {a2["mauvaise_entree"]}) | <b>Figure M30 :</b> {cible["badge_fig_m30"]} | ⚙️ <b>Affinage :</b> {aff["resume"]}</div>', unsafe_allow_html=True)
 
@@ -1753,12 +1843,13 @@ def afficher_captures_annotees(cible: dict) -> None:
 
 def afficher_legende_pie(avec_vp: bool = False) -> None:
   vp_txt = (
+      " • <b>POC FRVP</b> : plus gros volume sur la structure récente (vidéo)"
       " • <b>Moy. J-1</b> : milieu haut/bas de la veille"
       " • <b>POC J-1</b> : prix le plus échangé hier (aimant)"
       " • <b>VAH / VAL J-1</b> : haut/bas de la zone de 70 % du volume d'hier"
       " • <b>Profil J-1</b> : histogramme du volume par niveau"
       if avec_vp
-      else ""
+      else " • <b>POC FRVP</b> : niveau de retracement principal (vidéo)"
   )
   st.markdown(
       f'<div class="box-legende-pie">'
@@ -1797,7 +1888,7 @@ def afficher_graphique_seul(cible: dict) -> None:
     st.session_state.zoom_reset_seq += 1
     st.rerun()
 
-  liq, smc_vid = cible["liq"], cible["smc_video"]
+  liq, smc_vid, frvp = cible["liq"], cible["smc_video"], cible.get("frvp_struct", {})
   fig_match = liq["figure_match"]
 
   st.markdown(
@@ -1805,7 +1896,7 @@ def afficher_graphique_seul(cible: dict) -> None:
       unsafe_allow_html=True,
   )
 
-  fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.07, row_heights=[0.79, 0.21], subplot_titles=("Prix, SMC & Niveaux", "RSI (14)"))
+  fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.07, row_heights=[0.79, 0.21], subplot_titles=("Prix, Structure FRVP & Niveaux", "RSI (14)"))
   fig.add_trace(go.Candlestick(x=df_cible.index, open=df_cible["Open"], high=df_cible["High"], low=df_cible["Low"], close=df_cible["Close"], name="Prix", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")), row=1, col=1)
   if afficher_zones_smc:
     x0_z, x1_z = df_cible.index[max(0, len(df_cible) - 24)], df_cible.index[-1]
@@ -1815,6 +1906,8 @@ def afficher_graphique_seul(cible: dict) -> None:
     ]:
       if zone:
         fig.add_shape(type="rect", x0=x0_z, x1=x1_z, y0=zone["low"], y1=zone["high"], line=dict(width=1.2, color=col), fillcolor=fill, row=1, col=1)
+    if frvp.get("poc_structure") is not None:
+      ajouter_niveau_droit(fig, float(frvp["poc_structure"]), "POC FRVP", "#facc15", row=1, col=1, dash="dashdot", width=1.6)
     for yv, col, lbl in [
         (cible["entree"], "#60a5fa", "ENTRÉE"),
         (cible["stop"], "#f87171", "SL"),
@@ -1871,6 +1964,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
     return
   df_30 = cible.get("df_m30")
   vp = cible.get("vp_veille", {})
+  frvp = cible.get("frvp_struct", {})
   if df_30 is None or df_30.empty or not vp.get("valide"):
     return
 
@@ -1899,6 +1993,8 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
 
   for yv, col, lbl in [(vp["vah"], "#38bdf8", "VAH J-1"), (vp["poc"], "#facc15", "POC J-1"), (vp["val"], "#a78bfa", "VAL J-1")]:
     ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, width=1.6)
+  if frvp.get("poc_structure") is not None:
+    ajouter_niveau_droit(fig_vp, float(frvp["poc_structure"]), "POC FRVP", "#fde047", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.4)
   moy = vp.get("moy_veille") or {}
   if moy.get("mid_j1") is not None:
     ajouter_niveau_droit(fig_vp, float(moy["mid_j1"]), "MOY J-1", "#f59e0b", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.2)
@@ -1987,6 +2083,7 @@ with st.expander("📖 Lexique des sigles", expanded=False):
       <table class="table-lexique">
         <thead><tr><th>Sigle</th><th>Signification</th></tr></thead>
         <tbody>
+          <tr><td><b>POC FRVP</b></td><td>Point of Control ancré sur la structure récente (méthode vidéo)</td></tr>
           <tr><td><b>POC / VAH / VAL</b></td><td>Point of Control &amp; bornes haute/basse de la Value Area (70% volume J-1)</td></tr>
           <tr><td><b>Moy. J-1</b></td><td>Milieu (Haut + Bas) / 2 de la journée précédente</td></tr>
           <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
