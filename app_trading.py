@@ -86,6 +86,7 @@ except ModuleNotFoundError:
 
 PARIS_TZ = ZoneInfo("Europe/Paris")
 FICHIER_MEMOIRE = Path(__file__).resolve().parent / "memoire_trading_auto.json"
+JOURS_FERIES_FIXES = {(1, 1), (7, 4), (12, 25)}
 
 CATALOGUE_FIGURES = [
     {"nom": "Ascending Triangle", "sens": 1, "famille": "Bullish Continuation", "regle": "Cassure résistance haute"},
@@ -465,6 +466,38 @@ def charger_donnees(
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
 
 
+def _est_jour_ferie_or(d) -> bool:
+  if (d.month, d.day) in JOURS_FERIES_FIXES:
+    return True
+  if d.month == 11 and d.weekday() == 3 and 22 <= d.day <= 28:
+    return True
+  return False
+
+
+def trouver_derniere_seance_utile(df_m30: pd.DataFrame, date_ref=None):
+  """Retourne la dernière séance cotée avant date_ref (ex. vendredi si dimanche/lundi)."""
+  if df_m30 is None or df_m30.empty:
+    return None, pd.DataFrame()
+
+  ref = date_ref or df_m30.index[-1].date()
+  dates_desc = sorted(pd.Series(df_m30.index.date).unique(), reverse=True)
+
+  for d in dates_desc:
+    if d >= ref or d.weekday() in (5, 6) or _est_jour_ferie_or(d):
+      continue
+    df_d = df_m30[df_m30.index.date == d]
+    if len(df_d) >= 4 and float(df_d["High"].max()) > float(df_d["Low"].min()):
+      return d, df_d
+
+  for d in dates_desc:
+    if d < ref:
+      df_d = df_m30[df_m30.index.date == d]
+      if not df_d.empty:
+        return d, df_d
+
+  return None, pd.DataFrame()
+
+
 def calculer_moyenne_veille(df_veille: pd.DataFrame) -> dict:
   if df_veille is None or df_veille.empty:
     return {"valide": False, "mid_j1": None, "close_moy_j1": None, "vwap_j1": None}
@@ -476,8 +509,12 @@ def calculer_moyenne_veille(df_veille: pd.DataFrame) -> dict:
       pd.to_numeric(df_veille["Volume"], errors="coerce")
       if "Volume" in df_veille.columns
       else pd.Series(np.ones(len(df_veille)), index=df_veille.index)
-  ).fillna(1.0)
-  vols = vols.where(vols > 0, 1.0)
+  ).fillna(0.0)
+  if float(vols.sum()) <= 0:
+    vols = pd.Series(
+        (df_veille["High"] - df_veille["Low"]).clip(lower=1e-6),
+        index=df_veille.index,
+    )
   typical = (df_veille["High"] + df_veille["Low"] + df_veille["Close"]) / 3.0
   vwap_j1 = float((typical * vols).sum() / max(float(vols.sum()), 1e-9))
   return {
@@ -511,8 +548,9 @@ def calculer_frvp_structure(df: pd.DataFrame, est_hausse: bool, nb_bins: int = 2
       pd.to_numeric(fen["Volume"], errors="coerce")
       if "Volume" in fen.columns
       else pd.Series(np.ones(len(fen)), index=fen.index)
-  ).fillna(1.0).to_numpy(dtype=float)
-  vols = np.where(vols <= 0, 1.0, vols)
+  ).fillna(0.0).to_numpy(dtype=float)
+  if float(np.sum(vols)) <= 0:
+    vols = np.maximum(fen["High"].to_numpy(dtype=float) - fen["Low"].to_numpy(dtype=float), 1e-6)
 
   edges = np.linspace(low_s, high_s, nb_bins + 1)
   centers = 0.5 * (edges[:-1] + edges[1:])
@@ -571,12 +609,12 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
     return vide
 
   dates = pd.Series(df_m30.index.date).unique()
-  if len(dates) < 2:
+  if len(dates) < 1:
     return vide
 
-  date_veille = dates[-2]
-  df_v = df_m30[df_m30.index.date == date_veille].copy()
-  if df_v.empty:
+  date_ref = dates[-1]
+  date_veille, df_v = trouver_derniere_seance_utile(df_m30, date_ref=date_ref)
+  if date_veille is None or df_v.empty:
     return vide
 
   low_v = float(df_v["Low"].min())
@@ -589,8 +627,9 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
       pd.to_numeric(df_v["Volume"], errors="coerce")
       if "Volume" in df_v.columns
       else pd.Series(np.ones(len(df_v)), index=df_v.index)
-  ).fillna(1.0).to_numpy(dtype=float)
-  vols = np.where(vols <= 0, 1.0, vols)
+  ).fillna(0.0).to_numpy(dtype=float)
+  if float(np.sum(vols)) <= 0:
+    vols = np.maximum(df_v["High"].to_numpy(dtype=float) - df_v["Low"].to_numpy(dtype=float), 1e-6)
 
   edges = np.linspace(low_v, high_v, nb_bins + 1)
   hist = np.zeros(nb_bins, dtype=float)
@@ -670,7 +709,7 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
       "rejet_sens": rejet_sens,
       "niveau_rejet": niveau_rejet,
       "position_va": pos_va,
-      "resume": f"J-1 {date_veille} | POC {formater_prix(poc)} | VAH {formater_prix(vah)} | VAL {formater_prix(val)}{mid_txt}",
+      "resume": f"Séance réf. {date_veille} | POC {formater_prix(poc)} | VAH {formater_prix(vah)} | VAL {formater_prix(val)}{mid_txt}",
   }
 
 
@@ -1017,7 +1056,7 @@ def normaliser_plan_avec_video_et_veille(
     tp3_n = max(cibles_haut) if cibles_haut else entree_n + max(entree_n - stop_n, prix_act * 0.004) * 1.8
     tp1_n = entree_n + (tp3_n - entree_n) * 0.40
     tp2_n = entree_n + (tp3_n - entree_n) * 0.72
-    note = "Vidéo FRVP OK + bas J-1" if valide_video else "Moyenne J-1 (attente confirm. vidéo)"
+    note = "Vidéo FRVP OK + séance réf." if valide_video else "Moyenne séance réf. (attente confirm. vidéo)"
     return entree_n, stop_n, tp1_n, tp2_n, tp3_n, tp3_n, note
 
   entree_n = max(float(entree), prix_act)
@@ -1039,7 +1078,7 @@ def normaliser_plan_avec_video_et_veille(
   tp3_n = min(cibles_bas) if cibles_bas else max(1e-9, entree_n - max(stop_n - entree_n, prix_act * 0.004) * 1.8)
   tp1_n = entree_n - (entree_n - tp3_n) * 0.40
   tp2_n = entree_n - (entree_n - tp3_n) * 0.72
-  note = "Vidéo FRVP OK + haut J-1" if valide_video else "Moyenne J-1 (attente confirm. vidéo)"
+  note = "Vidéo FRVP OK + séance réf." if valide_video else "Moyenne séance réf. (attente confirm. vidéo)"
   return entree_n, stop_n, tp1_n, tp2_n, tp3_n, tp3_n, note
 
 
@@ -1380,17 +1419,18 @@ def construire_carte_niveaux(cible: dict, titre_gauche: str, avec_journee: bool 
       )
       chips_extra = (
           '<div class="chips">'
+          f'<div class="chip">📅 <b>Séance réf. :</b> {vp["date_veille"]}</div>'
           f'<div class="chip">📊 <b>Sens journée :</b> {sens_j}</div>'
           f'<div class="chip">🎯 <b>POC FRVP :</b> {poc_frvp_txt}</div>'
-          f'<div class="chip">⚖️ <b>Moy. J-1 :</b> {mid_txt}</div>'
-          f'<div class="chip">🧲 <b>POC J-1 :</b> {formater_prix(vp["poc"])}</div>'
-          f'<div class="chip">📈 <b>VAH J-1 :</b> {formater_prix(vp["vah"])}</div>'
-          f'<div class="chip">📉 <b>VAL J-1 :</b> {formater_prix(vp["val"])}</div>'
-          f'<div class="chip">🔺 <b>Haut J-1 :</b> {formater_prix(vp["high_j1"])}</div>'
-          f'<div class="chip">🔻 <b>Bas J-1 :</b> {formater_prix(vp["low_j1"])}</div>'
+          f'<div class="chip">⚖️ <b>Moy. réf. :</b> {mid_txt}</div>'
+          f'<div class="chip">🧲 <b>POC réf. :</b> {formater_prix(vp["poc"])}</div>'
+          f'<div class="chip">📈 <b>VAH réf. :</b> {formater_prix(vp["vah"])}</div>'
+          f'<div class="chip">📉 <b>VAL réf. :</b> {formater_prix(vp["val"])}</div>'
+          f'<div class="chip">🔺 <b>Haut réf. :</b> {formater_prix(vp["high_j1"])}</div>'
+          f'<div class="chip">🔻 <b>Bas réf. :</b> {formater_prix(vp["low_j1"])}</div>'
           "</div>"
           f'<div style="font-size:0.84rem;color:#93c5fd;margin-top:6px;">'
-          f'💡 <b>Idée vidéo + J-1 :</b> {sens_txt}'
+          f'💡 <b>Idée vidéo + séance réf. :</b> {sens_txt}'
           f'{" • <b>" + note_plan + "</b>" if note_plan else ""}'
           f'</div>'
       )
@@ -1433,7 +1473,7 @@ def construire_decision_simple(cible: dict) -> dict:
     details.append("1j aligné")
   if (vp.get("valide") and vp.get("rejet_sens") == sens_cible) or frvp.get("rejet_poc"):
     criteres_ok += 1
-    details.append("POC FRVP/J-1")
+    details.append("POC FRVP/réf.")
   if smc.get("valide") and smc.get("sens") == sens_cible:
     criteres_ok += 1
     details.append("SMC")
@@ -1515,7 +1555,7 @@ chiffres_choix = st.sidebar.selectbox("Bougies chiffres", ["1m (vérifié)", "5m
 cfg_rapide = config_chiffres_rapides[chiffres_choix]
 
 sync_auto_30m = st.sidebar.checkbox("Cycle auto M30 / VP veille (30 min)", value=True)
-afficher_graph_vp = st.sidebar.checkbox("Graphique supplémentaire VP J-1 & Sessions", value=True)
+afficher_graph_vp = st.sidebar.checkbox("Graphique supplémentaire VP réf. & Sessions", value=True)
 auto_affinage_actif = st.sidebar.checkbox("Auto-affinage SL & entrée (audit)", value=True)
 
 captures_xtb = st.sidebar.file_uploader("Captures XTB (repère visuel / OCR)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="captures_graph_xtb")
@@ -1572,7 +1612,9 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
   df_calc = charger_donnees(symbole, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=20, utiliser_tick_yf=True)
   if df_calc is None or df_calc.empty:
     df_calc = df_graph
-  df_m30 = charger_donnees(symbole, "5d", "30m", min_lignes=12, utiliser_tick_yf=True)
+  df_m30 = charger_donnees(symbole, "10d", "30m", min_lignes=12, utiliser_tick_yf=True)
+  if df_m30 is None or df_m30.empty:
+    df_m30 = charger_donnees(symbole, "5d", "30m", min_lignes=12, utiliser_tick_yf=True)
   prix_yahoo_courant = float(df_calc["Close"].iloc[-1])
   cal = st.session_state.alignement_direct.get(symbole)
   offset = float(cal.get("offset", 0.0)) if cal else 0.0
@@ -1764,7 +1806,7 @@ def afficher_brief_ouverture(symbole: str) -> None:
   val_txt = formater_prix(brief["val"]) if brief.get("val") is not None else "N/A"
   st.markdown(
       f'<div class="box-brief">'
-      f'📌 <b>Brief d\'ouverture (mémoire veille J-1 {brief.get("date_veille") or "auto"})</b> • '
+      f'📌 <b>Brief d\'ouverture (séance réf. {brief.get("date_veille") or "auto"})</b> • '
       f'Dernier sync : <b>{brief.get("maj")}</b> • '
       f'Zone : <b>{brief.get("position_va")}</b> ({brief.get("niveau_rejet")}) • '
       f'Affinage : <b>{brief.get("affinage", "Stable")}</b><br>'
@@ -1772,7 +1814,7 @@ def afficher_brief_ouverture(symbole: str) -> None:
       f'Entrée : <b>{formater_prix(brief["entree"])}</b> | '
       f'Stop : <b>{formater_prix(brief["stop"])}</b> | '
       f'TP1 : <b>{formater_prix(brief["tp1"])}</b> | '
-      f'POC FRVP {poc_frvp_txt} • POC J-1 {poc_txt} • VAH {vah_txt} • VAL {val_txt}'
+      f'POC FRVP {poc_frvp_txt} • POC réf. {poc_txt} • VAH {vah_txt} • VAL {val_txt}'
       f'</div>',
       unsafe_allow_html=True,
   )
@@ -1811,7 +1853,7 @@ def afficher_chiffres_live() -> dict:
     st.markdown(f'<div class="box-open">🟢 <b>{marche["label"]}</b></div>', unsafe_allow_html=True)
 
   st.markdown(f'<div class="{"box-timing-go" if cible["timing_info"]["bon_moment"] else "box-timing-wait"}">⏱️ <b>Timing :</b> {cible["timing_info"]["verdict_timing"]} | 🧲 <b>FRVP :</b> {frvp["resume"]} | 🧪 <b>Essais ({bt["essais"]}) :</b> TP1 {bt["tp1_pct"]}% / Stop {bt["stop_pct"]}% | 🧠 <b>SMC :</b> {smc_vid["resume"]} | 🕯️ <b>3B :</b> {setup_3b["resume"]} | 📐 <b>TL :</b> {tl["resume"]}</div>', unsafe_allow_html=True)
-  st.markdown(f'<div class="box-dual">🗓️ <b>1j :</b> {cible["journee_info"]["sens_txt"]} | ⏱️ <b>{horizon_choix} :</b> {cible["alignement_txt"]} | 📦 <b>VP J-1 :</b> {vp["resume"]} ({vp["niveau_rejet"]}) | 🤖 <b>Bilan :</b> {sv["wins"]}G / {sv["losses"]}P ({sv["statut"]})</div>', unsafe_allow_html=True)
+  st.markdown(f'<div class="box-dual">🗓️ <b>1j :</b> {cible["journee_info"]["sens_txt"]} | ⏱️ <b>{horizon_choix} :</b> {cible["alignement_txt"]} | 📦 <b>VP réf. :</b> {vp["resume"]} ({vp["niveau_rejet"]}) | 🤖 <b>Bilan :</b> {sv["wins"]}G / {sv["losses"]}P ({sv["statut"]})</div>', unsafe_allow_html=True)
   st.markdown(f'<div class="box-dual">🔎 <b>Audit G1 ({cfg["intervalle"]}) :</b> {a1["taux_reussite"]}% ({a1["gagnes"]}G/{a1["perdus"]}P, SL court {a1["stop_trop_court"]}, entrée KO {a1["mauvaise_entree"]}) | <b>Audit G2 (M30) :</b> {a2["taux_reussite"]}% ({a2["gagnes"]}G/{a2["perdus"]}P, SL court {a2["stop_trop_court"]}, entrée KO {a2["mauvaise_entree"]}) | <b>Figure M30 :</b> {cible["badge_fig_m30"]} | ⚙️ <b>Affinage :</b> {aff["resume"]}</div>', unsafe_allow_html=True)
 
   tag = '<span class="tag-up">▲ ACHETER</span>' if v_info["short"] == "ACHETER" else ('<span class="tag-down">▼ VENDRE</span>' if v_info["short"] == "VENDRE" else f'<span class="tag-wait">◆ {v_info["verdict"]}</span>')
@@ -1844,10 +1886,10 @@ def afficher_captures_annotees(cible: dict) -> None:
 def afficher_legende_pie(avec_vp: bool = False) -> None:
   vp_txt = (
       " • <b>POC FRVP</b> : plus gros volume sur la structure récente (vidéo)"
-      " • <b>Moy. J-1</b> : milieu haut/bas de la veille"
-      " • <b>POC J-1</b> : prix le plus échangé hier (aimant)"
-      " • <b>VAH / VAL J-1</b> : haut/bas de la zone de 70 % du volume d'hier"
-      " • <b>Profil J-1</b> : histogramme du volume par niveau"
+      " • <b>Moy. réf.</b> : milieu haut/bas de la dernière séance cotée"
+      " • <b>POC réf.</b> : prix le plus échangé sur la séance réf."
+      " • <b>VAH / VAL réf.</b> : haut/bas de la zone de 70 % du volume réf."
+      " • <b>Profil réf.</b> : histogramme du volume par niveau"
       if avec_vp
       else " • <b>POC FRVP</b> : niveau de retracement principal (vidéo)"
   )
@@ -1970,10 +2012,10 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
 
   sens_prob = "HAUSSE probable" if cible.get("est_hausse") else "BAISSE probable"
   st.markdown(
-      f"### 📦 Graphique supplémentaire — M30 Sessions & Volume Profile J-1 ({vp['date_veille']}) • **{sens_prob}** • *{cible.get('badge_fig_m30', 'Neutre')}*"
+      f"### 📦 Graphique supplémentaire — M30 Sessions & Volume Profile réf. ({vp['date_veille']}) • **{sens_prob}** • *{cible.get('badge_fig_m30', 'Neutre')}*"
   )
   st.markdown(
-      construire_carte_niveaux(cible, f'{actif_cible} (M30 • J-1 {vp["date_veille"]})', avec_journee=True),
+      construire_carte_niveaux(cible, f'{actif_cible} (M30 • réf. {vp["date_veille"]})', avec_journee=True),
       unsafe_allow_html=True,
   )
   df_v = df_30.tail(min(len(df_30), 160))
@@ -1991,13 +2033,13 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
     if jours_v.iloc[i_d] != jours_v.iloc[i_d - 1]:
       fig_vp.add_vline(x=df_v.index[i_d], line_dash="dot", line_width=1.2, line_color="#64748b", row=1, col=1)
 
-  for yv, col, lbl in [(vp["vah"], "#38bdf8", "VAH J-1"), (vp["poc"], "#facc15", "POC J-1"), (vp["val"], "#a78bfa", "VAL J-1")]:
+  for yv, col, lbl in [(vp["vah"], "#38bdf8", "VAH réf."), (vp["poc"], "#facc15", "POC réf."), (vp["val"], "#a78bfa", "VAL réf.")]:
     ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, width=1.6)
   if frvp.get("poc_structure") is not None:
     ajouter_niveau_droit(fig_vp, float(frvp["poc_structure"]), "POC FRVP", "#fde047", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.4)
   moy = vp.get("moy_veille") or {}
   if moy.get("mid_j1") is not None:
-    ajouter_niveau_droit(fig_vp, float(moy["mid_j1"]), "MOY J-1", "#f59e0b", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.2)
+    ajouter_niveau_droit(fig_vp, float(moy["mid_j1"]), "MOY réf.", "#f59e0b", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.2)
   for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["sortie"], "#10b981", "SORTIE")]:
     ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, dash="dot", width=1.2)
 
@@ -2008,7 +2050,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
         fig_vp.add_trace(go.Scatter(x=[m["x"] for m in pts], y=[m["y"] for m in pts], mode="markers", name=f"M30 {issue}", marker=dict(symbol=sym, size=8, color=col)), row=1, col=1)
 
   fig_vp.add_trace(
-      go.Bar(x=vp["bins_vol"], y=vp["bins_prix"], orientation="h", name="Profil J-1", marker=dict(color="rgba(56, 189, 248, 0.45)")),
+      go.Bar(x=vp["bins_vol"], y=vp["bins_prix"], orientation="h", name="Profil réf.", marker=dict(color="rgba(56, 189, 248, 0.45)")),
       row=1, col=2,
   )
   fig_vp.update_layout(
@@ -2084,8 +2126,8 @@ with st.expander("📖 Lexique des sigles", expanded=False):
         <thead><tr><th>Sigle</th><th>Signification</th></tr></thead>
         <tbody>
           <tr><td><b>POC FRVP</b></td><td>Point of Control ancré sur la structure récente (méthode vidéo)</td></tr>
-          <tr><td><b>POC / VAH / VAL</b></td><td>Point of Control &amp; bornes haute/basse de la Value Area (70% volume J-1)</td></tr>
-          <tr><td><b>Moy. J-1</b></td><td>Milieu (Haut + Bas) / 2 de la journée précédente</td></tr>
+          <tr><td><b>POC / VAH / VAL réf.</b></td><td>Point of Control &amp; bornes haute/basse de la Value Area (70% volume dernière séance cotée)</td></tr>
+          <tr><td><b>Moy. réf.</b></td><td>Milieu (Haut + Bas) / 2 de la dernière séance cotée</td></tr>
           <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
           <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
           <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
