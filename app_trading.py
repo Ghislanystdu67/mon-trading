@@ -472,6 +472,8 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
       "poc": None,
       "vah": None,
       "val": None,
+      "high_j1": None,
+      "low_j1": None,
       "df_veille": pd.DataFrame(),
       "bins_prix": [],
       "bins_vol": [],
@@ -572,6 +574,8 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
       "poc": poc,
       "vah": vah,
       "val": val,
+      "high_j1": high_v,
+      "low_j1": low_v,
       "df_veille": df_v,
       "bins_prix": centers.tolist(),
       "bins_vol": hist.tolist(),
@@ -1198,6 +1202,42 @@ def construire_bande_niveaux(cible: dict) -> str:
   )
 
 
+def construire_carte_niveaux(cible: dict, titre_gauche: str, avec_journee: bool = False) -> str:
+  v_info = cible["verdict_info"]
+  couleur_v = v_info["couleur"]
+  chips_extra = ""
+  if avec_journee:
+    vp = cible.get("vp_veille", {})
+    if vp.get("valide"):
+      sens_j = "HAUSSE" if cible.get("est_hausse") else "BAISSE"
+      chips_extra = (
+          '<div class="chips">'
+          f'<div class="chip">📊 <b>Sens journée :</b> {sens_j}</div>'
+          f'<div class="chip">🧲 <b>Plus vendu / POC J-1 :</b> {formater_prix(vp["poc"])}</div>'
+          f'<div class="chip">📈 <b>Zone haute (VAH J-1) :</b> {formater_prix(vp["vah"])}</div>'
+          f'<div class="chip">📉 <b>Zone basse (VAL J-1) :</b> {formater_prix(vp["val"])}</div>'
+          f'<div class="chip">🔺 <b>Haut J-1 :</b> {formater_prix(vp["high_j1"])}</div>'
+          f'<div class="chip">🔻 <b>Bas J-1 :</b> {formater_prix(vp["low_j1"])}</div>'
+          "</div>"
+      )
+  return (
+      '<div class="box-chart-hdr">'
+      f'<b>{titre_gauche}</b> • '
+      f'<span style="color:{couleur_v};font-weight:700;">VERDICT : {v_info["verdict"]}</span>'
+      '<div class="chips">'
+      f'<div class="chip">🎯 <b>Entrée :</b> {formater_prix(cible["entree"])}</div>'
+      f'<div class="chip">🚪 <b>Sortie :</b> {formater_prix(cible["sortie"])}</div>'
+      f'<div class="chip">🛑 <b>Stop :</b> {formater_prix(cible["stop"])}</div>'
+      f'<div class="chip">🎯 <b>TP1 :</b> {formater_prix(cible["tp1"])}</div>'
+      f'<div class="chip">🔁 <b>TP2 :</b> {formater_prix(cible["tp2"])}</div>'
+      f'<div class="chip">⚡ <b>TP3 :</b> {formater_prix(cible["tp3"])}</div>'
+      "</div>"
+      f"{chips_extra}"
+      f"{construire_bande_niveaux(cible)}"
+      "</div>"
+  )
+
+
 config_horizon = {
     "5m (scalp XTB)": {"periode": "5d", "intervalle": "5m", "mult_stop": 1.00},
     "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 1.05},
@@ -1566,24 +1606,11 @@ def afficher_graphique_seul(cible: dict) -> None:
     st.session_state.zoom_reset_seq += 1
     st.rerun()
 
-  liq, smc_vid, v_info = cible["liq"], cible["smc_video"], cible["verdict_info"]
+  liq, smc_vid = cible["liq"], cible["smc_video"]
   fig_match = liq["figure_match"]
-  couleur_v = v_info["couleur"]
 
   st.markdown(
-      f'<div class="box-chart-hdr">'
-      f'<b>{actif_cible} ({cfg["intervalle"]})</b> • '
-      f'<span style="color:{couleur_v};font-weight:700;">VERDICT : {v_info["verdict"]}</span>'
-      f'<div class="chips">'
-      f'<div class="chip">🎯 <b>Entrée :</b> {formater_prix(cible["entree"])}</div>'
-      f'<div class="chip">🚪 <b>Sortie :</b> {formater_prix(cible["sortie"])}</div>'
-      f'<div class="chip">🛑 <b>Stop :</b> {formater_prix(cible["stop"])}</div>'
-      f'<div class="chip">🎯 <b>TP1 :</b> {formater_prix(cible["tp1"])}</div>'
-      f'<div class="chip">🔁 <b>TP2 :</b> {formater_prix(cible["tp2"])}</div>'
-      f'<div class="chip">⚡ <b>TP3 :</b> {formater_prix(cible["tp3"])}</div>'
-      f'</div>'
-      f'{construire_bande_niveaux(cible)}'
-      f'</div>',
+      construire_carte_niveaux(cible, f'{actif_cible} ({cfg["intervalle"]})', avec_journee=False),
       unsafe_allow_html=True,
   )
 
@@ -1659,6 +1686,10 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
   sens_prob = "HAUSSE probable" if cible.get("est_hausse") else "BAISSE probable"
   st.markdown(
       f"### 📦 Graphique supplémentaire — M30 Sessions & Volume Profile J-1 ({vp['date_veille']}) • **{sens_prob}** • *{cible.get('badge_fig_m30', 'Neutre')}*"
+  )
+  st.markdown(
+      construire_carte_niveaux(cible, f'{actif_cible} (M30 • J-1 {vp["date_veille"]})', avec_journee=True),
+      unsafe_allow_html=True,
   )
   df_v = df_30.tail(min(len(df_30), 160))
   fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.84, 0.16], horizontal_spacing=0.012)
