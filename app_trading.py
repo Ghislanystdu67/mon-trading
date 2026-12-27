@@ -126,16 +126,15 @@ st.markdown(
       .stApp, [data-testid="stAppViewContainer"], .main, section[data-testid="stMain"] {
         background-color: #0b0f17 !important;
         color: #f1f5f9 !important;
-        max-width: 100vw !important;
         overflow-x: hidden !important;
       }
       section[data-testid="stSidebar"] { background-color: #111827; border-right: 1px solid #1f2937; }
-      .stApp .main .block-container,
+      .block-container,
       [data-testid="stAppViewBlockContainer"],
       [data-testid="stMainBlockContainer"] {
-        max-width: 100vw !important;
-        width: 100vw !important;
-        padding: 0.35rem 0.2rem 1.5rem 0.2rem !important;
+        max-width: none !important;
+        width: 100% !important;
+        padding: 0.25rem 0.1rem 1.5rem 0.1rem !important;
       }
       [data-testid="stPlotlyChart"],
       [data-testid="stPlotlyChart"] > div,
@@ -150,8 +149,8 @@ st.markdown(
         .block-container,
         [data-testid="stAppViewBlockContainer"],
         [data-testid="stMainBlockContainer"] {
-          padding-left: 2px !important;
-          padding-right: 2px !important;
+          padding-left: 0 !important;
+          padding-right: 0 !important;
         }
         .js-plotly-plot .modebar {
           transform: scale(0.8);
@@ -161,6 +160,16 @@ st.markdown(
           border-radius: 8px;
           padding: 8px 10px;
         }
+      }
+      .box-legende-pie {
+        background: #0f172a;
+        border: 1px solid #263554;
+        border-radius: 10px;
+        padding: 8px 11px;
+        margin: -4px 0 14px 0;
+        font-size: 0.8rem;
+        color: #cbd5e1;
+        line-height: 1.45;
       }
       .box-signal { background: #131b2e; border: 1px solid #24324d; border-radius: 14px; padding: 12px 14px; margin: 6px 0 12px 0; }
       .box-brief { background: #121c33; border: 1px solid #3b82f6; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; font-size: 0.9rem; }
@@ -336,11 +345,10 @@ def ajouter_niveau_droit(
     couleur: str,
     row: int = 1,
     col: int = 1,
-    x_paper: float = 1.005,
+    x_paper: float = 1.004,
     dash: str = "dash",
     width: float = 1.3,
 ) -> None:
-  """Trace une ligne horizontale avec étiquette prix + rôle à droite (hors bougies)."""
   fig.add_hline(
       y=y_val,
       line_dash=dash,
@@ -358,11 +366,11 @@ def ajouter_niveau_droit(
       showarrow=False,
       xanchor="left",
       yanchor="middle",
-      font=dict(size=8.5, color="#f8fafc"),
+      font=dict(size=8, color="#f8fafc"),
       bgcolor="rgba(15, 23, 42, 0.92)",
       bordercolor=couleur,
       borderwidth=1,
-      borderpad=1.5,
+      borderpad=1.2,
   )
 
 
@@ -459,7 +467,6 @@ def charger_donnees(
 
 
 def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> dict:
-  """Calcule le Fixed Range Volume Profile de la veille (J-1) : POC, VAH, VAL + rejet."""
   vide = {
       "valide": False,
       "date_veille": "",
@@ -649,7 +656,6 @@ def profil_schema_normalise(nom_figure: str) -> np.ndarray:
 
 
 def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
-  """Moteur unique SMC (FVG, Liquidity Sweep, BOS/CHoCH, Order Block)."""
   vide = {
       "valide": False,
       "sens": 0,
@@ -744,7 +750,6 @@ def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
 
 
 def detecter_figure_chartiste(df: pd.DataFrame, seuil_pct: int = 75) -> dict:
-  """Détecteur unique couvrant les 16 figures de la cheat sheet + niveaux Entry/SL/TP."""
   vide = {
       "nom": "Structure libre",
       "candidat": "Structure libre",
@@ -954,7 +959,6 @@ def auditer_bougies_graphique(
     est_hausse_ref: bool | None = None,
     seuil_atr_stop: float = 0.85,
 ) -> dict:
-  """Audite bougie par bougie : réussite, stop trop court, entrée au bon moment."""
   if df is None or len(df) < 25:
     return {
         "essais": 0,
@@ -1009,7 +1013,6 @@ def auditer_bougies_graphique(
 
 
 def affiner_prochaine_bougie(cle_mem: str, audit_g1: dict, audit_g2: dict, prix_act: float, entree_base: float, est_hausse: bool) -> dict:
-  """Affine stop et distance d'entrée pour la prochaine bougie selon l'audit."""
   aj = obtenir_ajustement_auto(cle_mem)
   sl_courts = int(audit_g1.get("stop_trop_court", 0)) + int(audit_g2.get("stop_trop_court", 0))
   entrees_ko = int(audit_g1.get("mauvaise_entree", 0)) + int(audit_g2.get("mauvaise_entree", 0))
@@ -1519,6 +1522,28 @@ def afficher_captures_annotees(cible: dict) -> None:
       st.image(info["image_annotee"], use_container_width=True, caption=f"{info['nom']} — {v_info['verdict']} | {fig['texte']}")
 
 
+def afficher_legende_pie(avec_vp: bool = False) -> None:
+  vp_txt = (
+      " • <b>POC J-1</b> : prix le plus échangé hier (aimant)"
+      " • <b>VAH / VAL J-1</b> : haut/bas de la zone de 70 % du volume d'hier"
+      " • <b>Profil J-1</b> : histogramme du volume par niveau"
+      if avec_vp
+      else ""
+  )
+  st.markdown(
+      f'<div class="box-legende-pie">'
+      f'<b>Légende :</b> '
+      f'<b>SL</b> = stop-loss (invalidation) • '
+      f'<b>TP1–TP3</b> = prises de profit • '
+      f'<b>EMA 21</b> = moyenne mobile rapide • '
+      f'<b>VWAP</b> = prix moyen pondéré • '
+      f'<b>RSI</b> = force du mouvement (30/70)'
+      f'{vp_txt}'
+      f'</div>',
+      unsafe_allow_html=True,
+  )
+
+
 def afficher_graphique_seul(cible: dict) -> None:
   df_full = cible["df"]
   df_cible = df_full.tail(min(len(df_full), max(30, int(st.session_state.get("nb_bougies_visibles", 120)))))
@@ -1595,7 +1620,7 @@ def afficher_graphique_seul(cible: dict) -> None:
       paper_bgcolor="#0b0f17",
       plot_bgcolor="#111827",
       autosize=True,
-      height=800,
+      height=780,
       dragmode="pan",
       xaxis_rangeslider_visible=False,
       hovermode="x unified",
@@ -1605,18 +1630,19 @@ def afficher_graphique_seul(cible: dict) -> None:
           y=-0.11,
           xanchor="left",
           x=0.0,
-          font=dict(size=9),
+          font=dict(size=8.5),
           bgcolor="rgba(15, 23, 42, 0.75)",
           tracegroupgap=6,
-          itemwidth=30,
+          itemwidth=28,
       ),
-      margin=dict(l=6, r=92, t=42, b=96),
+      margin=dict(l=2, r=82, t=36, b=88),
       uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}",
   )
-  fig.update_yaxes(tickfont=dict(size=9), side="left", row=1, col=1)
-  fig.update_yaxes(tickfont=dict(size=9), side="left", row=2, col=1)
-  fig.update_xaxes(tickfont=dict(size=9))
+  fig.update_yaxes(tickfont=dict(size=8.5), side="left", row=1, col=1)
+  fig.update_yaxes(tickfont=dict(size=8.5), side="left", row=2, col=1)
+  fig.update_xaxes(tickfont=dict(size=8.5))
   afficher_plotly_plein_ecran(fig, key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
+  afficher_legende_pie(avec_vp=False)
 
 
 def afficher_graphique_vp_supplementaire(cible: dict) -> None:
@@ -1632,7 +1658,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
       f"### 📦 Graphique supplémentaire — M30 Sessions & Volume Profile J-1 ({vp['date_veille']}) • **{sens_prob}** • *{cible.get('badge_fig_m30', 'Neutre')}*"
   )
   df_v = df_30.tail(min(len(df_30), 160))
-  fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.84, 0.16], horizontal_spacing=0.015)
+  fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.84, 0.16], horizontal_spacing=0.012)
   fig_vp.add_trace(
       go.Candlestick(
           x=df_v.index, open=df_v["Open"], high=df_v["High"], low=df_v["Low"], close=df_v["Close"],
@@ -1647,9 +1673,9 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
       fig_vp.add_vline(x=df_v.index[i_d], line_dash="dot", line_width=1.2, line_color="#64748b", row=1, col=1)
 
   for yv, col, lbl in [(vp["vah"], "#38bdf8", "VAH J-1"), (vp["poc"], "#facc15", "POC J-1"), (vp["val"], "#a78bfa", "VAL J-1")]:
-    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.005, width=1.6)
+    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, width=1.6)
   for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["sortie"], "#10b981", "SORTIE")]:
-    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.005, dash="dot", width=1.2)
+    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, dash="dot", width=1.2)
 
   if afficher_essais_graph and cible.get("audit_g2", {}).get("marqueurs"):
     for issue, sym, col in [("GAGNÉ", "triangle-up", "#10b981"), ("PERDU", "triangle-down", "#ef4444"), ("PERDU_SL_COURT", "x", "#f97316"), ("PERDU_ENTREE", "diamond", "#ef4444")]:
@@ -1674,17 +1700,18 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
           y=-0.12,
           xanchor="left",
           x=0.0,
-          font=dict(size=9),
+          font=dict(size=8.5),
           bgcolor="rgba(15, 23, 42, 0.75)",
           tracegroupgap=6,
-          itemwidth=30,
+          itemwidth=28,
       ),
-      margin=dict(l=6, r=98, t=38, b=92),
+      margin=dict(l=2, r=86, t=34, b=88),
   )
-  fig_vp.update_yaxes(tickfont=dict(size=9), row=1, col=1)
-  fig_vp.update_xaxes(tickfont=dict(size=9), row=1, col=1)
+  fig_vp.update_yaxes(tickfont=dict(size=8.5), row=1, col=1)
+  fig_vp.update_xaxes(tickfont=dict(size=8.5), row=1, col=1)
   fig_vp.update_xaxes(showticklabels=False, row=1, col=2)
   afficher_plotly_plein_ecran(fig_vp, key=f"chart_vp_{actif_cible}", config={"scrollZoom": True, "displayModeBar": True})
+  afficher_legende_pie(avec_vp=True)
 
 
 if hasattr(st, "fragment") and sync_auto_30m:
