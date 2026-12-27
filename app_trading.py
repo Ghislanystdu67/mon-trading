@@ -125,7 +125,21 @@ st.markdown(
     <style>
       .stApp { background-color: #0b0f17; color: #f1f5f9; }
       section[data-testid="stSidebar"] { background-color: #111827; border-right: 1px solid #1f2937; }
-      .block-container { padding-top: 0.55rem; padding-bottom: 2rem; padding-left: 0.25rem; padding-right: 0.25rem; max-width: 100%; }
+      .stApp .main .block-container,
+      [data-testid="stAppViewBlockContainer"] {
+        max-width: 100vw !important;
+        width: 100% !important;
+        padding-top: 0.45rem !important;
+        padding-bottom: 1.5rem !important;
+        padding-left: 0.2rem !important;
+        padding-right: 0.2rem !important;
+      }
+      [data-testid="stPlotlyChart"],
+      [data-testid="stPlotlyChart"] > div,
+      .js-plotly-plot,
+      .plot-container {
+        width: 100% !important;
+      }
       .box-signal { background: #131b2e; border: 1px solid #24324d; border-radius: 14px; padding: 12px 14px; margin: 6px 0 12px 0; }
       .box-brief { background: #121c33; border: 1px solid #3b82f6; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; font-size: 0.9rem; }
       .box-timing-go { background: rgba(16, 185, 129, 0.14); border: 1px solid #10b981; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; color: #d1fae5; font-size: 0.92rem; }
@@ -155,6 +169,16 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+
+
+def afficher_plotly_plein_ecran(
+    fig: go.Figure, key: str, config: dict | None = None
+) -> None:
+  cfg_plot = config or {"scrollZoom": True, "displayModeBar": True}
+  try:
+    st.plotly_chart(fig, width="stretch", key=key, config=cfg_plot)
+  except TypeError:
+    st.plotly_chart(fig, use_container_width=True, key=key, config=cfg_plot)
 
 
 def charger_memoire_disque() -> dict:
@@ -1541,15 +1565,16 @@ def afficher_graphique_seul(cible: dict) -> None:
       template="plotly_dark",
       paper_bgcolor="#0b0f17",
       plot_bgcolor="#111827",
-      height=820,
+      autosize=True,
+      height=860,
       dragmode="pan",
       xaxis_rangeslider_visible=False,
       hovermode="x unified",
       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=42, r=140, t=68, b=34),
+      margin=dict(l=38, r=105, t=64, b=32),
       uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}",
   )
-  st.plotly_chart(fig, use_container_width=True, key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
+  afficher_plotly_plein_ecran(fig, key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
 
 
 def afficher_graphique_vp_supplementaire(cible: dict) -> None:
@@ -1596,11 +1621,11 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
   )
   fig_vp.update_layout(
       template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827",
-      height=650, xaxis_rangeslider_visible=False,
+      autosize=True, height=680, xaxis_rangeslider_visible=False,
       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=42, r=140, t=54, b=32),
+      margin=dict(l=38, r=105, t=52, b=30),
   )
-  st.plotly_chart(fig_vp, use_container_width=True, key=f"chart_vp_{actif_cible}")
+  afficher_plotly_plein_ecran(fig_vp, key=f"chart_vp_{actif_cible}", config={"scrollZoom": True, "displayModeBar": True})
 
 
 if hasattr(st, "fragment") and sync_auto_30m:
