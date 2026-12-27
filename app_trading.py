@@ -127,6 +127,7 @@ st.markdown(
       section[data-testid="stSidebar"] { background-color: #111827; border-right: 1px solid #1f2937; }
       .block-container { padding-top: 0.65rem; padding-bottom: 2rem; padding-left: 0.65rem; padding-right: 0.65rem; max-width: 100%; }
       .box-signal { background: #131b2e; border: 1px solid #24324d; border-radius: 14px; padding: 12px 14px; margin: 6px 0 12px 0; }
+      .box-brief { background: #121c33; border: 1px solid #3b82f6; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; font-size: 0.9rem; }
       .box-timing-go { background: rgba(16, 185, 129, 0.14); border: 1px solid #10b981; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; color: #d1fae5; font-size: 0.92rem; }
       .box-timing-wait { background: rgba(245, 158, 11, 0.14); border: 1px solid #f59e0b; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; color: #fef3c7; font-size: 0.92rem; }
       .box-dual { background: #10192b; border: 1px solid #2a3d5e; border-radius: 12px; padding: 10px 14px; margin: 8px 0 12px 0; font-size: 0.9rem; }
@@ -164,7 +165,12 @@ def charger_memoire_disque() -> dict:
         return data
     except Exception:
       pass
-  return {"ajustements_auto": {}, "journal_virtuel": [], "calages_yahoo": {}}
+  return {
+      "ajustements_auto": {},
+      "journal_virtuel": [],
+      "calages_yahoo": {},
+      "briefs_veille": {},
+  }
 
 
 def sauvegarder_memoire_disque() -> None:
@@ -173,6 +179,7 @@ def sauvegarder_memoire_disque() -> None:
         "ajustements_auto": st.session_state.get("ajustements_auto", {}),
         "journal_virtuel": st.session_state.get("journal_virtuel", [])[:60],
         "calages_yahoo": st.session_state.get("alignement_direct", {}),
+        "briefs_veille": st.session_state.get("briefs_veille", {}),
     }
     FICHIER_MEMOIRE.write_text(
         json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8"
@@ -203,6 +210,8 @@ for cle_init, val_init in [
     ("nonce_fetch", 0),
     ("alignement_direct", memoire_init.get("calages_yahoo", {})),
     ("dernier_alignement_log", memoire_init.get("calages_yahoo", {})),
+    ("briefs_veille", memoire_init.get("briefs_veille", {})),
+    ("dernier_cycle_30m", ""),
 ]:
   if cle_init not in st.session_state:
     st.session_state[cle_init] = val_init
@@ -266,6 +275,42 @@ def formater_prix(val: float) -> str:
   if abs(val) >= 1:
     return f"{val:,.4f}"
   return f"{val:.6f}"
+
+
+def ajouter_niveau_droit(
+    fig: go.Figure,
+    y_val: float,
+    label: str,
+    couleur: str,
+    row: int = 1,
+    col: int = 1,
+    x_paper: float = 1.005,
+    dash: str = "dash",
+    width: float = 1.4,
+) -> None:
+  """Trace une ligne horizontale avec étiquette prix + rôle à droite (hors bougies)."""
+  fig.add_hline(
+      y=y_val,
+      line_dash=dash,
+      line_width=width,
+      line_color=couleur,
+      row=row,
+      col=col,
+  )
+  fig.add_annotation(
+      x=x_paper,
+      xref="paper",
+      y=y_val,
+      yref="y" if (row == 1 and col == 1) else f"y{row}",
+      text=f"<b>{formater_prix(y_val)} • {label}</b>",
+      showarrow=False,
+      xanchor="left",
+      yanchor="middle",
+      font=dict(size=10, color="#0b0f17"),
+      bgcolor=couleur,
+      bordercolor=couleur,
+      borderpad=3,
+  )
 
 
 def formater_statut_bsl(niveau: float, prix_act: float, haut_recent: float) -> str:
@@ -360,6 +405,124 @@ def charger_donnees(
   return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
 
 
+def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> dict:
+  """Calcule le Fixed Range Volume Profile de la veille (J-1) : POC, VAH, VAL + rejet."""
+  vide = {
+      "valide": False,
+      "date_veille": "",
+      "poc": None,
+      "vah": None,
+      "val": None,
+      "df_veille": pd.DataFrame(),
+      "bins_prix": [],
+      "bins_vol": [],
+      "rejet_sens": 0,
+      "niveau_rejet": "Aucun",
+      "position_va": "N/A",
+      "resume": "VP J-1 indisponible",
+  }
+  if df_m30 is None or df_m30.empty:
+    return vide
+
+  dates = pd.Series(df_m30.index.date).unique()
+  if len(dates) < 2:
+    return vide
+
+  date_veille = dates[-2]
+  df_v = df_m30[df_m30.index.date == date_veille].copy()
+  if df_v.empty:
+    return vide
+
+  low_v = float(df_v["Low"].min())
+  high_v = float(df_v["High"].max())
+  if high_v <= low_v:
+    return vide
+
+  vols = (
+      pd.to_numeric(df_v["Volume"], errors="coerce")
+      if "Volume" in df_v.columns
+      else pd.Series(np.ones(len(df_v)), index=df_v.index)
+  ).fillna(1.0).to_numpy(dtype=float)
+  vols = np.where(vols <= 0, 1.0, vols)
+
+  edges = np.linspace(low_v, high_v, nb_bins + 1)
+  hist = np.zeros(nb_bins, dtype=float)
+  centers = 0.5 * (edges[:-1] + edges[1:])
+
+  for row_i, (_, row) in enumerate(df_v.iterrows()):
+    lo = float(row["Low"])
+    hi = float(row["High"])
+    vol_b = float(vols[row_i])
+    mask = (centers >= lo) & (centers <= hi)
+    if not np.any(mask):
+      idx_c = int(np.argmin(np.abs(centers - float(row["Close"]))))
+      hist[idx_c] += vol_b
+    else:
+      hist[mask] += vol_b / float(np.sum(mask))
+
+  poc_idx = int(np.argmax(hist))
+  poc = float(centers[poc_idx])
+
+  total_vol = max(float(np.sum(hist)), 1e-9)
+  cible_vol = 0.70 * total_vol
+  acc = float(hist[poc_idx])
+  lo_i = hi_i = poc_idx
+  while acc < cible_vol and (lo_i > 0 or hi_i < nb_bins - 1):
+    next_lo = float(hist[lo_i - 1]) if lo_i > 0 else -1.0
+    next_hi = float(hist[hi_i + 1]) if hi_i < nb_bins - 1 else -1.0
+    if next_hi >= next_lo and hi_i < nb_bins - 1:
+      hi_i += 1
+      acc += float(hist[hi_i])
+    elif lo_i > 0:
+      lo_i -= 1
+      acc += float(hist[lo_i])
+    else:
+      break
+
+  vah = float(centers[hi_i])
+  val = float(centers[lo_i])
+
+  dernier_close = float(df_m30["Close"].iloc[-1])
+  dernier_open = float(df_m30["Open"].iloc[-1])
+  dernier_high = float(df_m30["High"].iloc[-1])
+  dernier_low = float(df_m30["Low"].iloc[-1])
+  tol = max((high_v - low_v) * 0.02, dernier_close * 0.0012)
+
+  rejet_sens = 0
+  niveau_rejet = "Aucun"
+  for nom_niv, val_niv in [("VAL", val), ("POC", poc), ("VAH", vah)]:
+    if abs(dernier_low - val_niv) <= tol and dernier_close > val_niv and dernier_close >= dernier_open:
+      rejet_sens = 1
+      niveau_rejet = f"Rejet {nom_niv} ↑"
+      break
+    if abs(dernier_high - val_niv) <= tol and dernier_close < val_niv and dernier_close <= dernier_open:
+      rejet_sens = -1
+      niveau_rejet = f"Rejet {nom_niv} ↓"
+      break
+
+  if dernier_close > vah:
+    pos_va = "Au-dessus VAH"
+  elif dernier_close < val:
+    pos_va = "Sous VAL"
+  else:
+    pos_va = "Dans Value Area"
+
+  return {
+      "valide": True,
+      "date_veille": str(date_veille),
+      "poc": poc,
+      "vah": vah,
+      "val": val,
+      "df_veille": df_v,
+      "bins_prix": centers.tolist(),
+      "bins_vol": hist.tolist(),
+      "rejet_sens": rejet_sens,
+      "niveau_rejet": niveau_rejet,
+      "position_va": pos_va,
+      "resume": f"J-1 {date_veille} | POC {formater_prix(poc)} | VAH {formater_prix(vah)} | VAL {formater_prix(val)}",
+  }
+
+
 def extraire_texte_ocr(img: Image.Image) -> str:
   if not _HAS_OCR:
     return ""
@@ -380,6 +543,7 @@ def detecter_ut_depuis_texte(texte: str, nom_fichier: str = "") -> str | None:
       (r"\b(D1|1D|DAILY|JOURNALIER)\b", "1d"),
       (r"\b(H4|4H)\b", "4h"),
       (r"\b(H1|1H|60M)\b", "1h"),
+      (r"\b(M30|30M)\b", "30m"),
       (r"\b(M15|15M)\b", "15m"),
       (r"\b(M5|5M)\b", "5m"),
       (r"\b(M1|1M)\b", "1m"),
@@ -909,6 +1073,9 @@ cfg = config_horizon[horizon_choix]
 chiffres_choix = st.sidebar.selectbox("Bougies chiffres", ["1m (vérifié)", "5m (vérifié)"], 0)
 cfg_rapide = config_chiffres_rapides[chiffres_choix]
 
+sync_auto_30m = st.sidebar.checkbox("Cycle auto M30 / VP veille (30 min)", value=True)
+afficher_graph_vp = st.sidebar.checkbox("Graphique supplémentaire VP J-1 & Sessions", value=True)
+
 captures_xtb = st.sidebar.file_uploader("Captures XTB (repère visuel / OCR)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="captures_graph_xtb")
 auto_ut_photo = st.sidebar.checkbox("Détecter l'UT de la capture (M5/H1/1D)", value=True)
 
@@ -963,14 +1130,18 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
   df_calc = charger_donnees(symbole, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=20, utiliser_tick_yf=True)
   if df_calc is None or df_calc.empty:
     df_calc = df_graph
+  df_m30 = charger_donnees(symbole, "5d", "30m", min_lignes=12, utiliser_tick_yf=True)
   prix_yahoo_courant = float(df_calc["Close"].iloc[-1])
   cal = st.session_state.alignement_direct.get(symbole)
   offset = float(cal.get("offset", 0.0)) if cal else 0.0
   df_g, df_c = df_graph.copy(), df_calc.copy()
+  df_30 = df_m30.copy() if df_m30 is not None and not df_m30.empty else pd.DataFrame()
   if offset != 0.0:
     for col in ["Open", "High", "Low", "Close"]:
       df_g[col] += offset
       df_c[col] += offset
+      if not df_30.empty:
+        df_30[col] += offset
 
   df_g["EMA_21"] = EMAIndicator(close=df_g["Close"], window=min(21, len(df_g))).ema_indicator()
   df_g["RSI_14"] = RSIIndicator(close=df_g["Close"], window=min(14, len(df_g))).rsi()
@@ -984,9 +1155,12 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
   setup_3b = analyser_setup_3_bougies(df_g)
   tl = analyser_trendline_regles(df_g)
   journee_info = analyser_journee_1d(symbole)
+  vp_veille = calculer_volume_profile_veille(df_30)
 
   hausse_b = bool(liq["sens_brut"])
-  if mode_actif_signaux:
+  if vp_veille["valide"] and vp_veille["rejet_sens"] != 0:
+    hausse_b = vp_veille["rejet_sens"] == 1
+  elif mode_actif_signaux:
     if fig["candidat"] != "Structure libre" and fig["sens"] != 0:
       hausse_b = fig["sens"] == 1
     elif smc_video["valide"]:
@@ -1006,7 +1180,18 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
   aj = obtenir_ajustement_auto(cle_mem)
   bt_info = executer_essais_historiques(cle_mem, df_g, cfg["mult_stop"])
 
-  if fig["candidat"] != "Structure libre" and fig["sens"] == (1 if hausse_b else -1) and fig["entry_breakout"] is not None:
+  if vp_veille["valide"] and vp_veille["rejet_sens"] != 0:
+    entree_v = prix_v
+    poc_v, vah_v, val_v = float(vp_veille["poc"]), float(vp_veille["vah"]), float(vp_veille["val"])
+    if hausse_b:
+      stop_v = max(0.0001, min(val_v, prix_v - max(atr_g * 0.9, prix_v * 0.0025)))
+      tp3_v = max(vah_v, prix_v + max(atr_g * 1.8, prix_v * 0.006))
+    else:
+      stop_v = max(vah_v, prix_v + max(atr_g * 0.9, prix_v * 0.0025))
+      tp3_v = max(0.0001, min(val_v, prix_v - max(atr_g * 1.8, prix_v * 0.006)))
+    tp1_v = entree_v + (tp3_v - entree_v) * 0.45
+    tp2_v = entree_v + (tp3_v - entree_v) * 0.75
+  elif fig["candidat"] != "Structure libre" and fig["sens"] == (1 if hausse_b else -1) and fig["entry_breakout"] is not None:
     entree_v, stop_v, tp3_v = float(fig["entry_breakout"]), float(fig["sl_ref"]), float(fig["tp_proj"])
     tp1_v = entree_v + (tp3_v - entree_v) * 0.45
     tp2_v = entree_v + (tp3_v - entree_v) * 0.75
@@ -1029,6 +1214,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       signal_valide_prix
       and (
           trois_validees
+          or (vp_veille["valide"] and vp_veille["rejet_sens"] == (1 if hausse_b else -1))
           or (setup_3b["valide"] and (setup_3b["sens"] == 1) == hausse_b)
           or (smc_video["valide"] and (smc_video["sens"] == 1) == hausse_b)
           or (fig["candidat"] != "Structure libre" and fig["sens"] == (1 if hausse_b else -1))
@@ -1049,7 +1235,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
   risque_u = max(abs(entree_v - stop_v), 1e-9)
 
   res = {
-      "df": df_g, "journee_info": journee_info,
+      "df": df_g, "df_m30": df_30, "vp_veille": vp_veille, "journee_info": journee_info,
       "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
       "source_prix": f"Yahoo + offset {offset:+.2f}" if offset != 0.0 else "Yahoo Finance direct",
       "prix": prix_v, "prix_yahoo": prix_yahoo_courant,
@@ -1063,7 +1249,44 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
       "timing_info": {"bon_moment": bool(signal_confirme and not inv_touchee and not tp1_atteint), "verdict_timing": "BON MOMENT D'ENTRÉE" if (signal_confirme and not inv_touchee and not tp1_atteint) else "ATTENDRE"},
   }
   res["verdict_info"] = trancher_verdict_unique(res, spread_val=spread_val, mode_actif=mode_actif_signaux)
+
+  st.session_state.briefs_veille[symbole] = {
+      "maj": maintenant_paris().strftime("%Y-%m-%d %H:%M:%S"),
+      "sens": "ACHETER" if hausse_b else "VENDRE",
+      "entree": float(entree_v),
+      "stop": float(stop_v),
+      "tp1": float(tp1_v),
+      "date_veille": vp_veille.get("date_veille", ""),
+      "poc": vp_veille.get("poc"),
+      "vah": vp_veille.get("vah"),
+      "val": vp_veille.get("val"),
+      "position_va": vp_veille.get("position_va", "N/A"),
+      "niveau_rejet": vp_veille.get("niveau_rejet", "Aucun"),
+  }
+  sauvegarder_memoire_disque()
   return res
+
+
+def afficher_brief_ouverture(symbole: str, cible: dict) -> None:
+  brief = st.session_state.briefs_veille.get(symbole)
+  if not brief:
+    return
+  poc_txt = formater_prix(brief["poc"]) if brief.get("poc") is not None else "N/A"
+  vah_txt = formater_prix(brief["vah"]) if brief.get("vah") is not None else "N/A"
+  val_txt = formater_prix(brief["val"]) if brief.get("val") is not None else "N/A"
+  st.markdown(
+      f'<div class="box-brief">'
+      f'📌 <b>Brief d\'ouverture (mémoire veille J-1 {brief.get("date_veille") or "auto"})</b> • '
+      f'Dernier sync : <b>{brief.get("maj")}</b> • '
+      f'Zone : <b>{brief.get("position_va")}</b> ({brief.get("niveau_rejet")})<br>'
+      f'Sens : <b>{brief.get("sens")}</b> | '
+      f'Entrée : <b>{formater_prix(brief["entree"])}</b> | '
+      f'Stop : <b>{formater_prix(brief["stop"])}</b> | '
+      f'TP1 : <b>{formater_prix(brief["tp1"])}</b> | '
+      f'POC {poc_txt} • VAH {vah_txt} • VAL {val_txt}'
+      f'</div>',
+      unsafe_allow_html=True,
+  )
 
 
 def afficher_chiffres_live() -> dict:
@@ -1082,17 +1305,18 @@ def afficher_chiffres_live() -> dict:
     st.stop()
 
   marche = statut_marche_actif(actif_cible, maintenant_paris())
-  v_info, liq, smc_vid, setup_3b, tl, sv, bt = cible["verdict_info"], cible["liq"], cible["smc_video"], cible["setup_3b"], cible["trendline"], cible["suivi_virtuel"], cible["bt_info"]
+  v_info, liq, smc_vid, setup_3b, tl, sv, bt, vp = cible["verdict_info"], cible["liq"], cible["smc_video"], cible["setup_3b"], cible["trendline"], cible["suivi_virtuel"], cible["bt_info"], cible["vp_veille"]
   prix_act = cible["prix"]
 
   st.markdown(f"### 📊 {profil_actif(actif_cible)['nom']} ({actif_cible}) — {formater_prix(prix_act)} *({cible['source_prix']})*")
+  afficher_brief_ouverture(actif_cible, cible)
   if not marche["ouvert"] and bloquer_si_ferme:
     st.markdown(f'<div class="box-closed">⛔ {marche["label"]}</div>', unsafe_allow_html=True)
   else:
     st.markdown(f'<div class="box-open">🟢 <b>{marche["label"]}</b></div>', unsafe_allow_html=True)
 
   st.markdown(f'<div class="{"box-timing-go" if cible["timing_info"]["bon_moment"] else "box-timing-wait"}">⏱️ <b>Timing :</b> {cible["timing_info"]["verdict_timing"]} | 🧪 <b>Essais ({bt["essais"]}) :</b> TP1 {bt["tp1_pct"]}% / Stop {bt["stop_pct"]}% | 🧠 <b>SMC :</b> {smc_vid["resume"]} | 🕯️ <b>3B :</b> {setup_3b["resume"]} | 📐 <b>TL :</b> {tl["resume"]}</div>', unsafe_allow_html=True)
-  st.markdown(f'<div class="box-dual">🗓️ <b>1j :</b> {cible["journee_info"]["sens_txt"]} | ⏱️ <b>{horizon_choix} :</b> {cible["alignement_txt"]} | 🤖 <b>Bilan :</b> {sv["wins"]}G / {sv["losses"]}P ({sv["statut"]})</div>', unsafe_allow_html=True)
+  st.markdown(f'<div class="box-dual">🗓️ <b>1j :</b> {cible["journee_info"]["sens_txt"]} | ⏱️ <b>{horizon_choix} :</b> {cible["alignement_txt"]} | 📦 <b>VP J-1 :</b> {vp["resume"]} ({vp["niveau_rejet"]}) | 🤖 <b>Bilan :</b> {sv["wins"]}G / {sv["losses"]}P ({sv["statut"]})</div>', unsafe_allow_html=True)
 
   tag = '<span class="tag-up">▲ ACHETER</span>' if v_info["short"] == "ACHETER" else ('<span class="tag-down">▼ VENDRE</span>' if v_info["short"] == "VENDRE" else f'<span class="tag-wait">◆ {v_info["verdict"]}</span>')
   st.markdown(f'<div class="box-signal">{tag} <b>{v_info["raison"]}</b> • <span style="color:#94a3b8;">{liq["structure_txt"]}</span><div class="chips"><div class="chip">⚖️ <b>VWAP :</b> {formater_prix(liq["vwap"])}</div><div class="chip">📊 <b>Structure :</b> {liq["structure_label"]}</div></div></div>', unsafe_allow_html=True)
@@ -1146,7 +1370,6 @@ def afficher_graphique_seul(cible: dict) -> None:
   fig_match = liq["figure_match"]
   couleur_v = v_info["couleur"]
 
-  # Bandeau juste au-dessus du graphique : Entrée / Sortie / Stop / TP1 / TP2 / TP3 + bande de progression
   st.markdown(
       f'<div class="box-chart-hdr">'
       f'<b>{actif_cible} ({cfg["intervalle"]})</b> • '
@@ -1171,8 +1394,14 @@ def afficher_graphique_seul(cible: dict) -> None:
     for zone, col in [(smc_vid.get("ob_zone"), "#60a5fa"), (smc_vid.get("fvg_zone"), "#a78bfa")]:
       if zone:
         fig.add_shape(type="rect", x0=x0_z, x1=x1_z, y0=zone["low"], y1=zone["high"], line=dict(width=1.2, color=col), row=1, col=1)
-    for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["tp2"], "#34d399", "TP2"), (cible["tp3"], "#10b981", "TP3")]:
-      fig.add_hline(y=yv, line_dash="dash", line_width=1.4, line_color=col, annotation_text=f"{lbl} {formater_prix(yv)}", annotation_position="top left", row=1, col=1)
+    for yv, col, lbl in [
+        (cible["entree"], "#60a5fa", "ENTRÉE"),
+        (cible["stop"], "#f87171", "SL"),
+        (cible["tp1"], "#6ee7b7", "TP1"),
+        (cible["tp2"], "#34d399", "TP2"),
+        (cible["tp3"], "#10b981", "TP3"),
+    ]:
+      ajouter_niveau_droit(fig, float(yv), lbl, col, row=1, col=1)
   if afficher_schema_ref and (fig_match["valide"] or afficher_schema_sous_seuil) and fig_match["candidat"] != "Structure libre" and len(df_cible) >= 36:
     fen_s = df_cible.tail(36)
     low_s, amp_s = float(fen_s["Low"].min()), max(float(fen_s["High"].max()) - float(fen_s["Low"].min()), 1e-9)
@@ -1196,11 +1425,65 @@ def afficher_graphique_seul(cible: dict) -> None:
       xaxis_rangeslider_visible=False,
       hovermode="x unified",
       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=48, r=12, t=68, b=36),
+      margin=dict(l=48, r=155, t=68, b=36),
       uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}",
   )
   st.plotly_chart(fig, use_container_width=True, key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
 
+
+def afficher_graphique_vp_supplementaire(cible: dict) -> None:
+  if not afficher_graph_vp:
+    return
+  df_30 = cible.get("df_m30")
+  vp = cible.get("vp_veille", {})
+  if df_30 is None or df_30.empty or not vp.get("valide"):
+    return
+
+  st.markdown(f"### 📦 Graphique supplémentaire — M30 Sessions & Volume Profile J-1 ({vp['date_veille']})")
+  df_v = df_30.tail(min(len(df_30), 160))
+  fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.78, 0.22], horizontal_spacing=0.02)
+  fig_vp.add_trace(
+      go.Candlestick(
+          x=df_v.index, open=df_v["Open"], high=df_v["High"], low=df_v["Low"], close=df_v["Close"],
+          name="M30", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"),
+          decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444"),
+      ),
+      row=1, col=1,
+  )
+  jours_v = pd.Series(df_v.index.date)
+  for i_d in range(1, len(df_v)):
+    if jours_v.iloc[i_d] != jours_v.iloc[i_d - 1]:
+      fig_vp.add_vline(x=df_v.index[i_d], line_dash="dot", line_width=1.2, line_color="#64748b", row=1, col=1)
+
+  for yv, col, lbl in [(vp["vah"], "#38bdf8", "VAH J-1"), (vp["poc"], "#facc15", "POC J-1"), (vp["val"], "#a78bfa", "VAL J-1")]:
+    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.01, width=1.6)
+
+  fig_vp.add_trace(
+      go.Bar(x=vp["bins_vol"], y=vp["bins_prix"], orientation="h", name="Profil J-1", marker=dict(color="rgba(56, 189, 248, 0.45)")),
+      row=1, col=2,
+  )
+  fig_vp.update_layout(
+      template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827",
+      height=420, xaxis_rangeslider_visible=False,
+      legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
+      margin=dict(l=48, r=155, t=54, b=32),
+  )
+  st.plotly_chart(fig_vp, use_container_width=True, key=f"chart_vp_{actif_cible}")
+
+
+if hasattr(st, "fragment") and sync_auto_30m:
+
+  @st.fragment(run_every=1800.0)
+  def _cycle_arriere_plan_30m() -> None:
+    st.session_state.nonce_fetch += 1
+    st.session_state.dernier_cycle_30m = maintenant_paris().strftime("%Y-%m-%d %H:%M:%S")
+    for sym in tickers:
+      sp = float(st.session_state.get(f"spread_{sym}", 141.5 if categorie_actif(sym) == "crypto" else 0.5))
+      calc = calculer_actif_auto(sym, sp, mode_lecture_journee)
+      if calc is not None:
+        st.session_state.dernier_calcul_actif[sym] = calc
+
+  _cycle_arriere_plan_30m()
 
 auto_chiffres_actif = (vitesse_sec > 0) and (not st.session_state.zoom_pause_active)
 if hasattr(st, "fragment") and auto_chiffres_actif:
@@ -1217,6 +1500,7 @@ else:
 
 if (donnees_graph := st.session_state.dernier_calcul_actif.get(actif_cible)) is not None:
   afficher_graphique_seul(donnees_graph)
+  afficher_graphique_vp_supplementaire(donnees_graph)
 
 with st.expander("📐 Figures enregistrées (catalogue dédupliqué)", expanded=False):
   st.dataframe(pd.DataFrame(CATALOGUE_FIGURES), use_container_width=True, hide_index=True)
@@ -1233,10 +1517,11 @@ with st.expander("📖 Lexique des sigles", expanded=False):
       <table class="table-lexique">
         <thead><tr><th>Sigle</th><th>Signification</th></tr></thead>
         <tbody>
+          <tr><td><b>POC / VAH / VAL</b></td><td>Point of Control &amp; bornes haute/basse de la Value Area (70% volume J-1)</td></tr>
           <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
           <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
           <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
-          <tr><td><b>16 Figures</b></td><td>Bullish/Bearish Continuation & Reversal (cheat sheet)</td></tr>
+          <tr><td><b>16 Figures</b></td><td>Bullish/Bearish Continuation &amp; Reversal (cheat sheet)</td></tr>
           <tr><td><b>SMC</b></td><td>FVG, Liquidity Sweep, BOS/CHoCH et Order Block</td></tr>
           <tr><td><b>3B (2.0R)</b></td><td>Balayage creux/sommet → rejet → clôture bougie 3</td></tr>
           <tr><td><b>TL</b></td><td>Trendline sur mèches validée au 3e rejet ou cassure corps</td></tr>
