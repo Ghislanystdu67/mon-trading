@@ -1238,6 +1238,79 @@ def construire_carte_niveaux(cible: dict, titre_gauche: str, avec_journee: bool 
   )
 
 
+def construire_decision_simple(cible: dict) -> dict:
+  est_hausse = bool(cible["est_hausse"])
+  sens_cible = 1 if est_hausse else -1
+  vp = cible.get("vp_veille", {})
+  smc = cible.get("smc_video", {})
+  s3b = cible.get("setup_3b", {})
+  tl = cible.get("trendline", {})
+  fig = cible.get("liq", {}).get("figure_match", {})
+  biais_1j = cible.get("journee_info", {}).get("biais_jour")
+
+  criteres_ok = 0
+  criteres_total = 5
+  details = []
+
+  if biais_1j is not None and (1 if biais_1j else -1) == sens_cible:
+    criteres_ok += 1
+    details.append("1j aligné")
+  if vp.get("valide") and vp.get("rejet_sens") == sens_cible:
+    criteres_ok += 1
+    details.append(vp.get("niveau_rejet", "VP J-1"))
+  if smc.get("valide") and smc.get("sens") == sens_cible:
+    criteres_ok += 1
+    details.append("SMC")
+  if s3b.get("valide") and s3b.get("sens") == sens_cible:
+    criteres_ok += 1
+    details.append("3 bougies")
+  if (tl.get("valide") and tl.get("sens") == sens_cible) or (
+      fig.get("candidat") != "Structure libre" and fig.get("sens") == sens_cible
+  ):
+    criteres_ok += 1
+    details.append("Figure/TL")
+
+  risque_dist = max(abs(float(cible["entree"]) - float(cible["stop"])), 1e-9)
+  gain_tp1 = abs(float(cible["tp1"]) - float(cible["entree"]))
+  rr_tp1 = gain_tp1 / risque_dist
+
+  verdict_short = cible.get("verdict_info", {}).get("short", "ATTENDRE")
+  if verdict_short in ("ACHETER", "VENDRE"):
+    verbe = "ACHETER (LONG)" if verdict_short == "ACHETER" else "VENDRE (SHORT)"
+    phrase = (
+        f"<b>{verbe}</b> autour de <b>{formater_prix(cible['entree'])}</b> • "
+        f"Couper (SL) : <b>{formater_prix(cible['stop'])}</b> • "
+        f"Encaisser : <b>{formater_prix(cible['tp1'])}</b> (TP1) / "
+        f"<b>{formater_prix(cible['tp2'])}</b> (TP2) / "
+        f"<b>{formater_prix(cible['tp3'])}</b> (Sortie)"
+    )
+    couleur_box = "#10b981" if verdict_short == "ACHETER" else "#ef4444"
+  else:
+    phrase = (
+        f"<b>NE RIEN FAIRE (ATTENDRE)</b> — Surveille l'entrée vers "
+        f"<b>{formater_prix(cible['entree'])}</b> (SL prévu : {formater_prix(cible['stop'])})"
+    )
+    couleur_box = "#f59e0b"
+
+  resume_regles = ", ".join(details) if details else "signal de base"
+  return {
+      "html": (
+          f'<div style="background:#0f172a;border:2px solid {couleur_box};'
+          f'border-radius:12px;padding:12px 14px;margin:8px 0 12px 0;">'
+          f'<div style="font-size:1rem;line-height:1.45;">🎯 {phrase}</div>'
+          f'<div style="font-size:0.84rem;color:#94a3b8;margin-top:6px;">'
+          f'Confluence : <b>{criteres_ok}/{criteres_total}</b> ({resume_regles}) • '
+          f'Ratio TP1 : <b>1:{rr_tp1:.2f}</b> • '
+          f'Gain estimé TP1 : <b>+{cible["gain_eur"]:.2f} €</b> / '
+          f'Perte max SL : <b>-{cible["risque_eur"]:.2f} €</b>'
+          f'</div></div>'
+      ),
+      "criteres_ok": criteres_ok,
+      "criteres_total": criteres_total,
+      "rr_tp1": rr_tp1,
+  }
+
+
 config_horizon = {
     "5m (scalp XTB)": {"periode": "5d", "intervalle": "5m", "mult_stop": 1.00},
     "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 1.05},
@@ -1524,6 +1597,8 @@ def afficher_chiffres_live() -> dict:
   prix_act = cible["prix"]
 
   st.markdown(f"### 📊 {profil_actif(actif_cible)['nom']} ({actif_cible}) — {formater_prix(prix_act)} *({cible['source_prix']})*")
+  decision = construire_decision_simple(cible)
+  st.markdown(decision["html"], unsafe_allow_html=True)
   afficher_brief_ouverture(actif_cible)
   if not marche["ouvert"] and bloquer_si_ferme:
     st.markdown(f'<div class="box-closed">⛔ {marche["label"]}</div>', unsafe_allow_html=True)
