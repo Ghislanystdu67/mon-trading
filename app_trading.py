@@ -123,31 +123,20 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-      .stApp { background-color: #0b0f17; color: #f1f5f9; overflow-x: hidden; }
-      section[data-testid="stSidebar"] { background-color: #111827; border-right: 1px solid #1f2937; }
-
-      /* Plein écran réel (écrase limites Streamlit récentes & anciennes) */
-      .stApp .main,
-      section[data-testid="stMain"],
-      .stApp .main .block-container,
-      [data-testid="stAppViewBlockContainer"],
-      [data-testid="stMainBlockContainer"],
-      [data-testid="stVerticalBlock"],
-      [data-testid="stElementContainer"] {
-        max-width: none !important;
+      .stApp, [data-testid="stAppViewContainer"], .main, section[data-testid="stMain"] {
+        background-color: #0b0f17 !important;
+        color: #f1f5f9 !important;
+        max-width: 100vw !important;
+        overflow-x: hidden !important;
       }
+      section[data-testid="stSidebar"] { background-color: #111827; border-right: 1px solid #1f2937; }
       .stApp .main .block-container,
       [data-testid="stAppViewBlockContainer"],
       [data-testid="stMainBlockContainer"] {
-        width: 100% !important;
-        min-width: 100% !important;
-        padding-top: 0.35rem !important;
-        padding-bottom: 1.5rem !important;
-        padding-left: 0.15rem !important;
-        padding-right: 0.15rem !important;
+        max-width: 100vw !important;
+        width: 100vw !important;
+        padding: 0.35rem 0.2rem 1.5rem 0.2rem !important;
       }
-
-      /* Force Plotly à occuper 100% de la largeur disponible */
       [data-testid="stPlotlyChart"],
       [data-testid="stPlotlyChart"] > div,
       [data-testid="stPlotlyChart"] iframe,
@@ -157,7 +146,22 @@ st.markdown(
         width: 100% !important;
         max-width: 100% !important;
       }
-
+      @media (max-width: 768px) {
+        .block-container,
+        [data-testid="stAppViewBlockContainer"],
+        [data-testid="stMainBlockContainer"] {
+          padding-left: 2px !important;
+          padding-right: 2px !important;
+        }
+        .js-plotly-plot .modebar {
+          transform: scale(0.8);
+          transform-origin: top right;
+        }
+        .box-chart-hdr, .box-signal, .box-dual, .box-liq, .box-brief {
+          border-radius: 8px;
+          padding: 8px 10px;
+        }
+      }
       .box-signal { background: #131b2e; border: 1px solid #24324d; border-radius: 14px; padding: 12px 14px; margin: 6px 0 12px 0; }
       .box-brief { background: #121c33; border: 1px solid #3b82f6; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; font-size: 0.9rem; }
       .box-timing-go { background: rgba(16, 185, 129, 0.14); border: 1px solid #10b981; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; color: #d1fae5; font-size: 0.92rem; }
@@ -192,6 +196,7 @@ st.markdown(
 def afficher_plotly_plein_ecran(
     fig: go.Figure, key: str, config: dict | None = None
 ) -> None:
+  fig.update_layout(width=None)
   cfg_plot = {
       "scrollZoom": True,
       "displayModeBar": True,
@@ -331,9 +336,9 @@ def ajouter_niveau_droit(
     couleur: str,
     row: int = 1,
     col: int = 1,
-    x_paper: float = 1.004,
+    x_paper: float = 1.005,
     dash: str = "dash",
-    width: float = 1.4,
+    width: float = 1.3,
 ) -> None:
   """Trace une ligne horizontale avec étiquette prix + rôle à droite (hors bougies)."""
   fig.add_hline(
@@ -349,14 +354,15 @@ def ajouter_niveau_droit(
       xref="paper",
       y=y_val,
       yref="y" if (row == 1 and col == 1) else f"y{row}",
-      text=f"<b>{formater_prix(y_val)} • {label}</b>",
+      text=f"<b>{label}</b> {formater_prix(y_val)}",
       showarrow=False,
       xanchor="left",
       yanchor="middle",
-      font=dict(size=9.5, color="#0b0f17"),
-      bgcolor=couleur,
+      font=dict(size=8.5, color="#f8fafc"),
+      bgcolor="rgba(15, 23, 42, 0.92)",
       bordercolor=couleur,
-      borderpad=2,
+      borderwidth=1,
+      borderpad=1.5,
   )
 
 
@@ -1589,14 +1595,27 @@ def afficher_graphique_seul(cible: dict) -> None:
       paper_bgcolor="#0b0f17",
       plot_bgcolor="#111827",
       autosize=True,
-      height=860,
+      height=800,
       dragmode="pan",
       xaxis_rangeslider_visible=False,
       hovermode="x unified",
-      legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=24, r=92, t=64, b=32),
+      legend=dict(
+          orientation="h",
+          yanchor="top",
+          y=-0.11,
+          xanchor="left",
+          x=0.0,
+          font=dict(size=9),
+          bgcolor="rgba(15, 23, 42, 0.75)",
+          tracegroupgap=6,
+          itemwidth=30,
+      ),
+      margin=dict(l=6, r=92, t=42, b=96),
       uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}",
   )
+  fig.update_yaxes(tickfont=dict(size=9), side="left", row=1, col=1)
+  fig.update_yaxes(tickfont=dict(size=9), side="left", row=2, col=1)
+  fig.update_xaxes(tickfont=dict(size=9))
   afficher_plotly_plein_ecran(fig, key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
 
 
@@ -1613,7 +1632,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
       f"### 📦 Graphique supplémentaire — M30 Sessions & Volume Profile J-1 ({vp['date_veille']}) • **{sens_prob}** • *{cible.get('badge_fig_m30', 'Neutre')}*"
   )
   df_v = df_30.tail(min(len(df_30), 160))
-  fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.82, 0.18], horizontal_spacing=0.02)
+  fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.84, 0.16], horizontal_spacing=0.015)
   fig_vp.add_trace(
       go.Candlestick(
           x=df_v.index, open=df_v["Open"], high=df_v["High"], low=df_v["Low"], close=df_v["Close"],
@@ -1628,9 +1647,9 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
       fig_vp.add_vline(x=df_v.index[i_d], line_dash="dot", line_width=1.2, line_color="#64748b", row=1, col=1)
 
   for yv, col, lbl in [(vp["vah"], "#38bdf8", "VAH J-1"), (vp["poc"], "#facc15", "POC J-1"), (vp["val"], "#a78bfa", "VAL J-1")]:
-    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.01, width=1.6)
+    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.005, width=1.6)
   for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["sortie"], "#10b981", "SORTIE")]:
-    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.01, dash="dot", width=1.2)
+    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.005, dash="dot", width=1.2)
 
   if afficher_essais_graph and cible.get("audit_g2", {}).get("marqueurs"):
     for issue, sym, col in [("GAGNÉ", "triangle-up", "#10b981"), ("PERDU", "triangle-down", "#ef4444"), ("PERDU_SL_COURT", "x", "#f97316"), ("PERDU_ENTREE", "diamond", "#ef4444")]:
@@ -1643,11 +1662,28 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
       row=1, col=2,
   )
   fig_vp.update_layout(
-      template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827",
-      autosize=True, height=680, xaxis_rangeslider_visible=False,
-      legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=24, r=92, t=52, b=30),
+      template="plotly_dark",
+      paper_bgcolor="#0b0f17",
+      plot_bgcolor="#111827",
+      autosize=True,
+      height=680,
+      xaxis_rangeslider_visible=False,
+      legend=dict(
+          orientation="h",
+          yanchor="top",
+          y=-0.12,
+          xanchor="left",
+          x=0.0,
+          font=dict(size=9),
+          bgcolor="rgba(15, 23, 42, 0.75)",
+          tracegroupgap=6,
+          itemwidth=30,
+      ),
+      margin=dict(l=6, r=98, t=38, b=92),
   )
+  fig_vp.update_yaxes(tickfont=dict(size=9), row=1, col=1)
+  fig_vp.update_xaxes(tickfont=dict(size=9), row=1, col=1)
+  fig_vp.update_xaxes(showticklabels=False, row=1, col=2)
   afficher_plotly_plein_ecran(fig_vp, key=f"chart_vp_{actif_cible}", config={"scrollZoom": True, "displayModeBar": True})
 
 
