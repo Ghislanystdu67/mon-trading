@@ -1536,7 +1536,9 @@ def afficher_legende_pie(avec_vp: bool = False) -> None:
       f'<b>TP1–TP3</b> = prises de profit • '
       f'<b>EMA 21</b> = moyenne mobile rapide • '
       f'<b>VWAP</b> = prix moyen pondéré • '
-      f'<b>RSI</b> = force du mouvement (30/70)'
+      f'<b>RSI</b> = force du mouvement (30/70) • '
+      f'<b>Carré bleu (OB)</b> = bloc d\'ordre • '
+      f'<b>Carré violet (FVG)</b> = trou de liquidité'
       f'{vp_txt}'
       f'</div>',
       unsafe_allow_html=True,
@@ -1589,9 +1591,12 @@ def afficher_graphique_seul(cible: dict) -> None:
   fig.add_trace(go.Candlestick(x=df_cible.index, open=df_cible["Open"], high=df_cible["High"], low=df_cible["Low"], close=df_cible["Close"], name="Prix", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")), row=1, col=1)
   if afficher_zones_smc:
     x0_z, x1_z = df_cible.index[max(0, len(df_cible) - 24)], df_cible.index[-1]
-    for zone, col in [(smc_vid.get("ob_zone"), "#60a5fa"), (smc_vid.get("fvg_zone"), "#a78bfa")]:
+    for zone, col, fill in [
+        (smc_vid.get("ob_zone"), "#60a5fa", "rgba(96, 165, 250, 0.14)"),
+        (smc_vid.get("fvg_zone"), "#a78bfa", "rgba(167, 139, 250, 0.16)"),
+    ]:
       if zone:
-        fig.add_shape(type="rect", x0=x0_z, x1=x1_z, y0=zone["low"], y1=zone["high"], line=dict(width=1.2, color=col), row=1, col=1)
+        fig.add_shape(type="rect", x0=x0_z, x1=x1_z, y0=zone["low"], y1=zone["high"], line=dict(width=1.2, color=col), fillcolor=fill, row=1, col=1)
     for yv, col, lbl in [
         (cible["entree"], "#60a5fa", "ENTRÉE"),
         (cible["stop"], "#f87171", "SL"),
@@ -1761,6 +1766,8 @@ with st.expander("📖 Lexique des sigles", expanded=False):
           <tr><td><b>ACHETER / VENDRE</b></td><td>Sens d'action recommandé</td></tr>
           <tr><td><b>TP1 / TP2 / TP3</b></td><td>Paliers de prise de profit</td></tr>
           <tr><td><b>SL</b></td><td>Stop-Loss (invalidation)</td></tr>
+          <tr><td><b>OB (Carré bleu)</b></td><td>Order Block : zone de la dernière bougie opposée avant impulsion</td></tr>
+          <tr><td><b>FVG (Carré violet)</b></td><td>Fair Value Gap : trou de liquidité entre 3 bougies</td></tr>
           <tr><td><b>16 Figures</b></td><td>Bullish/Bearish Continuation &amp; Reversal (cheat sheet)</td></tr>
           <tr><td><b>SMC</b></td><td>FVG, Liquidity Sweep, BOS/CHoCH et Order Block</td></tr>
           <tr><td><b>3B (2.0R)</b></td><td>Balayage creux/sommet → rejet → clôture bougie 3</td></tr>
