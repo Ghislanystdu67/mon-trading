@@ -123,23 +123,41 @@ st.set_page_config(
 st.markdown(
     """
     <style>
-      .stApp { background-color: #0b0f17; color: #f1f5f9; }
+      .stApp { background-color: #0b0f17; color: #f1f5f9; overflow-x: hidden; }
       section[data-testid="stSidebar"] { background-color: #111827; border-right: 1px solid #1f2937; }
+
+      /* Plein écran réel (écrase limites Streamlit récentes & anciennes) */
+      .stApp .main,
+      section[data-testid="stMain"],
       .stApp .main .block-container,
-      [data-testid="stAppViewBlockContainer"] {
-        max-width: 100vw !important;
-        width: 100% !important;
-        padding-top: 0.45rem !important;
-        padding-bottom: 1.5rem !important;
-        padding-left: 0.2rem !important;
-        padding-right: 0.2rem !important;
+      [data-testid="stAppViewBlockContainer"],
+      [data-testid="stMainBlockContainer"],
+      [data-testid="stVerticalBlock"],
+      [data-testid="stElementContainer"] {
+        max-width: none !important;
       }
+      .stApp .main .block-container,
+      [data-testid="stAppViewBlockContainer"],
+      [data-testid="stMainBlockContainer"] {
+        width: 100% !important;
+        min-width: 100% !important;
+        padding-top: 0.35rem !important;
+        padding-bottom: 1.5rem !important;
+        padding-left: 0.15rem !important;
+        padding-right: 0.15rem !important;
+      }
+
+      /* Force Plotly à occuper 100% de la largeur disponible */
       [data-testid="stPlotlyChart"],
       [data-testid="stPlotlyChart"] > div,
+      [data-testid="stPlotlyChart"] iframe,
       .js-plotly-plot,
-      .plot-container {
+      .plot-container,
+      .svg-container {
         width: 100% !important;
+        max-width: 100% !important;
       }
+
       .box-signal { background: #131b2e; border: 1px solid #24324d; border-radius: 14px; padding: 12px 14px; margin: 6px 0 12px 0; }
       .box-brief { background: #121c33; border: 1px solid #3b82f6; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; font-size: 0.9rem; }
       .box-timing-go { background: rgba(16, 185, 129, 0.14); border: 1px solid #10b981; border-radius: 12px; padding: 11px 14px; margin: 8px 0 12px 0; color: #d1fae5; font-size: 0.92rem; }
@@ -174,7 +192,12 @@ st.markdown(
 def afficher_plotly_plein_ecran(
     fig: go.Figure, key: str, config: dict | None = None
 ) -> None:
-  cfg_plot = config or {"scrollZoom": True, "displayModeBar": True}
+  cfg_plot = {
+      "scrollZoom": True,
+      "displayModeBar": True,
+      "responsive": True,
+      **(config or {}),
+  }
   try:
     st.plotly_chart(fig, width="stretch", key=key, config=cfg_plot)
   except TypeError:
@@ -308,7 +331,7 @@ def ajouter_niveau_droit(
     couleur: str,
     row: int = 1,
     col: int = 1,
-    x_paper: float = 1.005,
+    x_paper: float = 1.004,
     dash: str = "dash",
     width: float = 1.4,
 ) -> None:
@@ -330,10 +353,10 @@ def ajouter_niveau_droit(
       showarrow=False,
       xanchor="left",
       yanchor="middle",
-      font=dict(size=10, color="#0b0f17"),
+      font=dict(size=9.5, color="#0b0f17"),
       bgcolor=couleur,
       bordercolor=couleur,
-      borderpad=3,
+      borderpad=2,
   )
 
 
@@ -1571,7 +1594,7 @@ def afficher_graphique_seul(cible: dict) -> None:
       xaxis_rangeslider_visible=False,
       hovermode="x unified",
       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=38, r=105, t=64, b=32),
+      margin=dict(l=24, r=92, t=64, b=32),
       uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}",
   )
   afficher_plotly_plein_ecran(fig, key=f"chart_{actif_cible}_{horizon_choix}", config={"scrollZoom": True, "displayModeBar": True})
@@ -1623,7 +1646,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
       template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827",
       autosize=True, height=680, xaxis_rangeslider_visible=False,
       legend=dict(orientation="h", yanchor="bottom", y=1.02, xanchor="left", x=0.0, font=dict(size=10)),
-      margin=dict(l=38, r=105, t=52, b=30),
+      margin=dict(l=24, r=92, t=52, b=30),
   )
   afficher_plotly_plein_ecran(fig_vp, key=f"chart_vp_{actif_cible}", config={"scrollZoom": True, "displayModeBar": True})
 
