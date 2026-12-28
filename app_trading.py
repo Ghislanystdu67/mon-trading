@@ -387,12 +387,14 @@ def formater_statut_ssl(niveau: float, prix_act: float, bas_recent: float) -> st
 
 
 def verifier_df_valide(df: pd.DataFrame, min_lignes: int = 20) -> bool:
-  if df is None or df.empty or len(df) < min_lignes:
+  if not isinstance(df, pd.DataFrame) or df.empty or len(df) < min_lignes:
     return False
   if not {"Open", "High", "Low", "Close"}.issubset(set(df.columns)):
     return False
-  closes = pd.to_numeric(df["Close"], errors="coerce")
-  return not (closes.isna().all() or float(closes.iloc[-1]) <= 0)
+  closes = pd.to_numeric(df["Close"], errors="coerce").dropna()
+  if closes.empty:
+    return False
+  return float(closes.iloc[-1]) > 0.0
 
 
 def recuperer_dernier_tick_rapide(symbole: str) -> float | None:
@@ -424,10 +426,19 @@ def charger_donnees_brutes(
     )
   except Exception:
     return pd.DataFrame()
-  if df_tmp is None or df_tmp.empty:
+  if not isinstance(df_tmp, pd.DataFrame) or df_tmp.empty:
     return pd.DataFrame()
   if isinstance(df_tmp.columns, pd.MultiIndex):
     df_tmp.columns = df_tmp.columns.get_level_values(0)
+  if not {"Open", "High", "Low", "Close"}.issubset(set(df_tmp.columns)):
+    return pd.DataFrame()
+  df_tmp = df_tmp.dropna(subset=["Open", "High", "Low", "Close"]).copy()
+  if df_tmp.empty:
+    return pd.DataFrame()
+  for col in ["Open", "High", "Low", "Close"]:
+    df_tmp[col] = pd.to_numeric(df_tmp[col], errors="coerce")
+  if "Volume" in df_tmp.columns:
+    df_tmp["Volume"] = pd.to_numeric(df_tmp["Volume"], errors="coerce")
   df_tmp = df_tmp.dropna(subset=["Open", "High", "Low", "Close"]).copy()
   if df_tmp.empty:
     return pd.DataFrame()
@@ -463,7 +474,8 @@ def charger_donnees(
           df_out.loc[idx_last, "Low"] = min(float(df_out.loc[idx_last, "Low"]), tick_rapide)
     st.session_state.dernier_df_valide[cle_cache] = df_out
     return df_out
-  return st.session_state.dernier_df_valide.get(cle_cache, pd.DataFrame())
+  cached = st.session_state.dernier_df_valide.get(cle_cache)
+  return cached.copy() if isinstance(cached, pd.DataFrame) else pd.DataFrame()
 
 
 def _est_jour_ferie_or(d) -> bool:
@@ -475,7 +487,7 @@ def _est_jour_ferie_or(d) -> bool:
 
 
 def trouver_derniere_seance_utile(df_m30: pd.DataFrame, date_ref=None):
-  if df_m30 is None or df_m30.empty:
+  if not verifier_df_valide(df_m30, min_lignes=1):
     return None, pd.DataFrame()
   ref = date_ref or df_m30.index[-1].date()
   dates_desc = sorted(pd.Series(df_m30.index.date).unique(), reverse=True)
@@ -494,7 +506,7 @@ def trouver_derniere_seance_utile(df_m30: pd.DataFrame, date_ref=None):
 
 
 def calculer_moyenne_veille(df_veille: pd.DataFrame) -> dict:
-  if df_veille is None or df_veille.empty:
+  if not verifier_df_valide(df_veille, min_lignes=1):
     return {"valide": False, "mid_j1": None, "close_moy_j1": None, "vwap_j1": None}
   high_j1 = float(df_veille["High"].max())
   low_j1 = float(df_veille["Low"].min())
@@ -521,7 +533,6 @@ def calculer_moyenne_veille(df_veille: pd.DataFrame) -> dict:
 
 
 def analyser_fusion_bougies(df: pd.DataFrame, ratio_meche_min: float = 1.6) -> dict:
-  """Fusion des 2 dernières bougies (vidéo : Shooting Star -> baisse, Hammer -> hausse)."""
   vide = {
       "valide": False,
       "motif": "Neutre",
@@ -533,7 +544,7 @@ def analyser_fusion_bougies(df: pd.DataFrame, ratio_meche_min: float = 1.6) -> d
       "x_fusion": None,
       "resume": "Fusion neutre",
   }
-  if df is None or len(df) < 2:
+  if not verifier_df_valide(df, min_lignes=2):
     return vide
 
   o_prev, o_curr = float(df["Open"].iloc[-2]), float(df["Open"].iloc[-1])
@@ -546,7 +557,6 @@ def analyser_fusion_bougies(df: pd.DataFrame, ratio_meche_min: float = 1.6) -> d
   meche_haute = max(0.0, h_max - max(o_prev, c_curr))
   meche_basse = max(0.0, min(o_prev, c_curr) - l_min)
 
-  # Shooting Star fusionnée (verte + rouge -> longue mèche haute -> rejet baissier probable)
   if (c_prev >= o_prev and c_curr < o_curr) or (
       meche_haute >= corps * ratio_meche_min and meche_haute > meche_basse * 1.35
   ):
@@ -563,7 +573,6 @@ def analyser_fusion_bougies(df: pd.DataFrame, ratio_meche_min: float = 1.6) -> d
           "resume": "Fusion Shooting Star → baisse probable ↓",
       }
 
-  # Hammer fusionné (rouge + verte -> longue mèche basse -> rejet haussier probable)
   if (c_prev <= o_prev and c_curr > o_curr) or (
       meche_basse >= corps * ratio_meche_min and meche_basse > meche_haute * 1.35
   ):
@@ -600,7 +609,7 @@ def calculer_frvp_structure(df: pd.DataFrame, est_hausse: bool, nb_bins: int = 2
       "rejet_poc": False,
       "resume": "FRVP indisponible",
   }
-  if df is None or len(df) < 15:
+  if not verifier_df_valide(df, min_lignes=15):
     return vide
   fen = df.tail(min(len(df), 36)).copy()
   low_s = float(fen["Low"].min())
@@ -631,7 +640,11 @@ def calculer_frvp_structure(df: pd.DataFrame, est_hausse: bool, nb_bins: int = 2
   tol = max((high_s - low_s) * 0.035, prix * 0.0015)
   rejet_poc = bool(
       abs(prix - poc) <= tol
-      and ((float(fen["Close"].iloc[-1]) >= float(fen["Open"].iloc[-1])) if est_hausse else (float(fen["Close"].iloc[-1]) <= float(fen["Open"].iloc[-1])))
+      and (
+          (float(fen["Close"].iloc[-1]) >= float(fen["Open"].iloc[-1]))
+          if est_hausse
+          else (float(fen["Close"].iloc[-1]) <= float(fen["Open"].iloc[-1]))
+      )
   )
   if abs(prix - poc) <= tol:
     etat = "Sur POC (réaction)" if rejet_poc else "Sur POC (attente réaction)"
@@ -669,7 +682,7 @@ def calculer_volume_profile_veille(df_m30: pd.DataFrame, nb_bins: int = 28) -> d
       "position_va": "N/A",
       "resume": "VP J-1 indisponible",
   }
-  if df_m30 is None or df_m30.empty:
+  if not verifier_df_valide(df_m30, min_lignes=1):
     return vide
   dates = pd.Series(df_m30.index.date).unique()
   if len(dates) < 1:
@@ -751,20 +764,26 @@ def calculer_sneaky_pivot_m15(
       "filtre_15m_ok": False, "minutes_ouverture": 0, "bougie_sournoise": None,
       "entree": None, "stop": None, "tp": None, "resume": "Sneaky Pivot M15 indisponible",
   }
-  if df_m15 is None or len(df_m15) < 20:
+  if not verifier_df_valide(df_m15, min_lignes=20):
     return vide
   cat = categorie_actif(symbole)
   dates_uniques = sorted(pd.Series(df_m15.index.date).unique())
   date_auj = dates_uniques[-1]
   if cat == "crypto" and mode_veille_btc == "24h glissantes":
     limite_24h = df_m15.index[-1] - pd.Timedelta(hours=24)
-    fen_prev_24h = df_m15[df_m15.index < limite_24h].tail(96) or df_m15.iloc[:-1].tail(96)
+    fen_prev_24h = df_m15[df_m15.index < limite_24h].tail(96)
+    if fen_prev_24h.empty:
+      fen_prev_24h = df_m15.iloc[:-1].tail(96)
+    if fen_prev_24h.empty:
+      return vide
     kal_high, kal_low = float(fen_prev_24h["High"].max()), float(fen_prev_24h["Low"].min())
     date_ref_txt = "24h glissantes"
   else:
     date_prev, df_prev = trouver_derniere_seance_utile(df_m15, date_ref=date_auj)
-    if df_prev is None or df_prev.empty:
-      df_prev = df_m30 if (df_m30 is not None and not df_m30.empty) else df_m15.iloc[:-1]
+    if not verifier_df_valide(df_prev, min_lignes=1):
+      df_prev = df_m30 if verifier_df_valide(df_m30, min_lignes=1) else df_m15.iloc[:-1]
+    if not verifier_df_valide(df_prev, min_lignes=1):
+      return vide
     kal_high, kal_low = float(df_prev["High"].max()), float(df_prev["Low"].min())
     date_ref_txt = str(date_prev) if date_prev else "séance réf."
   df_auj = df_m15[df_m15.index.date == date_auj]
@@ -880,7 +899,7 @@ def profil_schema_normalise(nom_figure: str) -> np.ndarray:
 
 def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
   vide = {"valide": False, "sens": 0, "ssl_sweep": False, "bsl_sweep": False, "fvg_zone": None, "ob_zone": None, "sweep_type": None, "structure_evt": "Neutre", "resume": "SMC indisponible"}
-  if df is None or len(df) < 16:
+  if not verifier_df_valide(df, min_lignes=16):
     return vide
   opens, highs, lows, closes = df["Open"].to_numpy(dtype=float), df["High"].to_numpy(dtype=float), df["Low"].to_numpy(dtype=float), df["Close"].to_numpy(dtype=float)
   corps = np.abs(closes - opens)
@@ -913,7 +932,7 @@ def analyser_concepts_smc_video(df: pd.DataFrame) -> dict:
 
 def detecter_figure_chartiste(df: pd.DataFrame, seuil_pct: int = 75) -> dict:
   vide = {"nom": "Structure libre", "candidat": "Structure libre", "famille": "Neutre", "sens": 0, "score": 50, "valide": False, "entry_breakout": None, "sl_ref": None, "tp_proj": None, "texte": "Structure libre (50%)"}
-  if df is None or len(df) < 25:
+  if not verifier_df_valide(df, min_lignes=25):
     return vide
   fen = df.tail(36)
   highs, lows, closes = fen["High"].to_numpy(dtype=float), fen["Low"].to_numpy(dtype=float), fen["Close"].to_numpy(dtype=float)
@@ -950,7 +969,7 @@ def detecter_figure_chartiste(df: pd.DataFrame, seuil_pct: int = 75) -> dict:
 
 def analyser_setup_3_bougies(df: pd.DataFrame) -> dict:
   vide = {"valide": False, "sens": 0, "stop_meche": None, "objectif_2r": None, "points": [], "resume": "3B neutre"}
-  if df is None or len(df) < 10:
+  if not verifier_df_valide(df, min_lignes=10):
     return vide
   opens, highs, lows, closes, idx = df["Open"].to_numpy(dtype=float), df["High"].to_numpy(dtype=float), df["Low"].to_numpy(dtype=float), df["Close"].to_numpy(dtype=float), df.index
   creux_ref = float(np.min(lows[-9:-3]))
@@ -966,7 +985,7 @@ def analyser_setup_3_bougies(df: pd.DataFrame) -> dict:
 
 def analyser_trendline_regles(df: pd.DataFrame) -> dict:
   vide = {"valide": False, "sens": 0, "touches": 0, "rejet_3e": False, "cassure_corps": False, "x": [], "y": [], "resume": "TL neutre"}
-  if df is None or len(df) < 20:
+  if not verifier_df_valide(df, min_lignes=20):
     return vide
   fen = df.tail(45)
   highs, lows, opens, closes, idx = fen["High"].to_numpy(dtype=float), fen["Low"].to_numpy(dtype=float), fen["Open"].to_numpy(dtype=float), fen["Close"].to_numpy(dtype=float), fen.index
@@ -1117,7 +1136,7 @@ def obtenir_ajustement_auto(cle_mem: str) -> dict:
 
 
 def auditer_bougies_graphique(df: pd.DataFrame, mult_stop_base: float, est_hausse_ref: bool | None = None, seuil_atr_stop: float = 0.85) -> dict:
-  if df is None or len(df) < 25:
+  if not verifier_df_valide(df, min_lignes=25):
     return {"essais": 0, "gagnes": 0, "perdus": 0, "taux_reussite": 0.0, "stop_trop_court": 0, "mauvaise_entree": 0, "marqueurs": []}
   opens, highs, lows, closes, idx_arr = df["Open"].to_numpy(dtype=float), df["High"].to_numpy(dtype=float), df["Low"].to_numpy(dtype=float), df["Close"].to_numpy(dtype=float), df.index
   atr_s = AverageTrueRange(high=df["High"], low=df["Low"], close=df["Close"], window=min(14, len(df))).average_true_range()
@@ -1178,7 +1197,7 @@ def affiner_prochaine_bougie(cle_mem: str, audit_g1: dict, audit_g2: dict, prix_
 
 
 def executer_essais_historiques(cle_mem: str, df_graph: pd.DataFrame, mult_stop_base: float) -> dict:
-  if df_graph is None or len(df_graph) < 25:
+  if not verifier_df_valide(df_graph, min_lignes=25):
     return {"essais": 0, "tp1_pct": 0.0, "stop_pct": 0.0, "marqueurs": []}
   cle_bt = f"{cle_mem}|{len(df_graph)}|{str(df_graph.index[-1])}|{round(float(df_graph['Close'].iloc[-1]), 2)}"
   if cle_bt in st.session_state.backtest_cache:
@@ -1443,8 +1462,8 @@ auto_affinage_actif = st.sidebar.checkbox("Auto-affinage SL & entrée (audit)", 
 captures_xtb = st.sidebar.file_uploader("Captures XTB (repère visuel / OCR)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="captures_graph_xtb")
 auto_ut_photo = st.sidebar.checkbox("Détecter l'UT de la capture (M5/H1/1D)", value=True)
 
-df_rapide_apercu = charger_donnees(actif_cible, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=20, utiliser_tick_yf=True)
-prix_brut_yahoo = float(df_rapide_apercu["Close"].iloc[-1]) if df_rapide_apercu is not None and not df_rapide_apercu.empty else 0.0
+df_rapide_apercu = charger_donnees(actif_cible, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=1, utiliser_tick_yf=True)
+prix_brut_yahoo = float(df_rapide_apercu["Close"].iloc[-1]) if verifier_df_valide(df_rapide_apercu, min_lignes=1) else 0.0
 analyses_captures = [c for f_img in (captures_xtb or []) if (c := analyser_capture_locale(f_img, None, prix_ref=prix_brut_yahoo))]
 capture_active = next((c for c in analyses_captures if auto_ut_photo and c["ut_detectee"] == cfg["intervalle"]), analyses_captures[-1] if analyses_captures else None)
 
@@ -1480,25 +1499,32 @@ if st.sidebar.button("🔍 Figer graphique"):
 
 def analyser_journee_1d(symbole: str) -> dict:
   df_1d = charger_donnees(symbole, "1y", "1d", min_lignes=25, utiliser_tick_yf=True)
-  if df_1d is None or df_1d.empty:
+  if not verifier_df_valide(df_1d, min_lignes=25):
     return {"biais_jour": None, "sens_txt": "N/A"}
   b = analyser_structure_smc(df_1d)["biais_structure"]
   return {"biais_jour": b, "sens_txt": "HAUSSIER" if b is True else ("BAISSIER" if b is False else "RANGE")}
 
 
 def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> dict | None:
-  df_graph = charger_donnees(symbole, cfg["periode"], cfg["intervalle"], min_lignes=20, utiliser_tick_yf=True)
-  if df_graph is None or df_graph.empty:
+  df_graph = charger_donnees(symbole, cfg["periode"], cfg["intervalle"], min_lignes=5, utiliser_tick_yf=True)
+  if not verifier_df_valide(df_graph, min_lignes=5):
     return None
-  df_calc = charger_donnees(symbole, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=20, utiliser_tick_yf=True) or df_graph
-  df_m30 = charger_donnees(symbole, "10d", "30m", min_lignes=12, utiliser_tick_yf=True) or charger_donnees(symbole, "5d", "30m", min_lignes=12, utiliser_tick_yf=True)
-  df_m15 = charger_donnees(symbole, "10d", "15m", min_lignes=12, utiliser_tick_yf=True) or charger_donnees(symbole, "5d", "15m", min_lignes=12, utiliser_tick_yf=True)
+  df_calc = charger_donnees(symbole, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=1, utiliser_tick_yf=True)
+  if not verifier_df_valide(df_calc, min_lignes=1):
+    df_calc = df_graph.copy()
+  df_m30 = charger_donnees(symbole, "10d", "30m", min_lignes=5, utiliser_tick_yf=True)
+  if not verifier_df_valide(df_m30, min_lignes=1):
+    df_m30 = charger_donnees(symbole, "5d", "30m", min_lignes=1, utiliser_tick_yf=True)
+  df_m15 = charger_donnees(symbole, "10d", "15m", min_lignes=5, utiliser_tick_yf=True)
+  if not verifier_df_valide(df_m15, min_lignes=1):
+    df_m15 = charger_donnees(symbole, "5d", "15m", min_lignes=1, utiliser_tick_yf=True)
+
   prix_yahoo_courant = float(df_calc["Close"].iloc[-1])
   cal = st.session_state.alignement_direct.get(symbole)
   offset = float(cal.get("offset", 0.0)) if cal else 0.0
   df_g, df_c = df_graph.copy(), df_calc.copy()
-  df_30 = df_m30.copy() if df_m30 is not None and not df_m30.empty else pd.DataFrame()
-  df_15 = df_m15.copy() if df_m15 is not None and not df_m15.empty else pd.DataFrame()
+  df_30 = df_m30.copy() if verifier_df_valide(df_m30, min_lignes=1) else pd.DataFrame()
+  df_15 = df_m15.copy() if verifier_df_valide(df_m15, min_lignes=1) else pd.DataFrame()
   if offset != 0.0:
     for col in ["Open", "High", "Low", "Close"]:
       df_g[col] += offset
@@ -1655,7 +1681,9 @@ def afficher_chiffres_live() -> dict:
     actifs_prio.insert(0, actif_cible)
   for sym in actifs_prio:
     sp = float(st.session_state.get(f"spread_{sym}", 141.5 if categorie_actif(sym) == "crypto" else 0.5))
-    calc = calculer_actif_auto(sym, sp, mode_lecture_journee) or st.session_state.dernier_calcul_actif.get(sym)
+    calc = calculer_actif_auto(sym, sp, mode_lecture_journee)
+    if calc is None:
+      calc = st.session_state.dernier_calcul_actif.get(sym)
     if calc is not None:
       st.session_state.dernier_calcul_actif[sym] = calc
   cible = st.session_state.dernier_calcul_actif.get(actif_cible)
