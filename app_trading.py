@@ -326,12 +326,15 @@ st.title("Tableau de bord — Entrées, TP1, TP2, TP3, Sorties")
 data = store.summary()
 est = data["estimation"]
 
+tp_min_txt = "-" if est["tp_min"] is None else est["tp_min"]
+tp_max_txt = "-" if est["tp_max"] is None else est["tp_max"]
+
 c1, c2, c3, c4, c5, c6 = st.columns(6)
 c1.metric("Sources", data["counts"]["records"])
 c2.metric("Réf. vidéos", data["counts"]["video_refs"])
-c3.metric("Estimation cible TP", est["best_tp_estimate"] ?? "-")
-c4.metric("Fourchette TP", f"{est['tp_min'] ?? '-'} → {est['tp_max'] ?? '-'}")
-c5.metric("Flux net", est["net_flow"] ?? "-")
+c3.metric("Estimation cible TP", "-" if est["best_tp_estimate"] is None else est["best_tp_estimate"])
+c4.metric("Fourchette TP", f"{tp_min_txt} → {tp_max_txt}")
+c5.metric("Flux net", "-" if est["net_flow"] is None else est["net_flow"])
 c6.metric("Confiance", f"{int((est['confidence_score'] or 0) * 100)}%")
 
 left, right = st.columns(2)
