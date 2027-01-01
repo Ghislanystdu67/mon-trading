@@ -9,9 +9,8 @@ from pathlib import Path
 from statistics import mean, median, pstdev
 from typing import Iterable
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, Response
-from pydantic import BaseModel, Field
+import pandas as pd
+import streamlit as st
 
 DB_PATH = Path("analytics.db")
 
@@ -26,17 +25,6 @@ class SessionRecord:
     tp3: float | None = None
     entries: list[float] = field(default_factory=list)
     exits: list[float] = field(default_factory=list)
-
-
-class RecordPayload(BaseModel):
-    source: str = "session_manuelle"
-    kind: str = "inline"
-    weight: float = Field(default=1.0, gt=0)
-    tp1: float | None = None
-    tp2: float | None = None
-    tp3: float | None = None
-    entries: list[float] = Field(default_factory=list)
-    exits: list[float] = Field(default_factory=list)
 
 
 def _safe_mean(values: Iterable[float | None]) -> float | None:
@@ -117,18 +105,7 @@ class AnalyticsStore:
             SessionRecord("exemple_2", "inline", 1.5, 103.5, 108.0, 113.0, [100.0, 101.2], [107.0, 112.5]),
         ]
         for rec in samples:
-            self.add_record(
-                RecordPayload(
-                    source=rec.source,
-                    kind=rec.kind,
-                    weight=rec.weight,
-                    tp1=rec.tp1,
-                    tp2=rec.tp2,
-                    tp3=rec.tp3,
-                    entries=rec.entries,
-                    exits=rec.exits,
-                )
-            )
+            self.add_record(rec)
 
     def count_records(self) -> int:
         with self._connect() as conn:
@@ -163,7 +140,7 @@ class AnalyticsStore:
             )
         return out
 
-    def add_record(self, payload: RecordPayload) -> int:
+    def add_record(self, rec: SessionRecord) -> int:
         with self._connect() as conn:
             cur = conn.execute(
                 """
@@ -171,14 +148,14 @@ class AnalyticsStore:
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
-                    payload.source,
-                    payload.kind,
-                    payload.weight,
-                    payload.tp1,
-                    payload.tp2,
-                    payload.tp3,
-                    json.dumps(payload.entries),
-                    json.dumps(payload.exits),
+                    rec.source,
+                    rec.kind,
+                    max(0.0001, float(rec.weight)),
+                    rec.tp1,
+                    rec.tp2,
+                    rec.tp3,
+                    json.dumps(rec.entries),
+                    json.dumps(rec.exits),
                 ),
             )
             return int(cur.lastrowid)
@@ -198,7 +175,7 @@ class AnalyticsStore:
         added = 0
         for idx, item in enumerate(items, start=1):
             self.add_record(
-                RecordPayload(
+                SessionRecord(
                     source=str(item.get("source") or f"{filename}#{idx}"),
                     kind=str(item.get("kind") or "data_file"),
                     weight=max(0.0001, float(item.get("weight") or 1.0)),
@@ -218,7 +195,7 @@ class AnalyticsStore:
         added = 0
         for idx, row in enumerate(reader, start=1):
             self.add_record(
-                RecordPayload(
+                SessionRecord(
                     source=(row.get("source") or f"{filename}#row{idx}").strip(),
                     kind=(row.get("kind") or "data_file").strip(),
                     weight=max(0.0001, float(row.get("weight") or 1.0)),
@@ -258,7 +235,6 @@ class AnalyticsStore:
             if (w_exits is not None and w_entries is not None)
             else None
         )
-        confidence_score = round(min(1.0, len(recs) / 10.0), 2)
 
         return {
             "counts": {
@@ -300,7 +276,7 @@ class AnalyticsStore:
                 "tp_min": min(tp_candidates) if tp_candidates else None,
                 "tp_max": max(tp_candidates) if tp_candidates else None,
                 "net_flow": net_flow,
-                "confidence_score": confidence_score,
+                "confidence_score": round(min(1.0, len(recs) / 10.0), 2),
             },
             "records": [
                 {
@@ -342,236 +318,104 @@ class AnalyticsStore:
         return buf.getvalue()
 
 
-app = FastAPI(title="TP & Flux Analytics App v2")
+st.set_page_config(page_title="TP1 / TP2 / TP3 & Flux", layout="wide")
 store = AnalyticsStore()
 
+st.title("Tableau de bord — Entrées, TP1, TP2, TP3, Sorties")
 
-HTML_PAGE = """<!DOCTYPE html>
-<html lang="fr">
-<head>
-  <meta charset="UTF-8" />
-  <title>Application TP1 / TP2 / TP3 & Flux (v2)</title>
-  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
-  <style>
-    body { font-family: system-ui, sans-serif; margin: 24px; background: #0f172a; color: #e2e8f0; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 16px; margin-bottom: 20px; }
-    .card { background: #1e293b; border-radius: 12px; padding: 16px; border: 1px solid #334155; }
-    input, select, button { padding: 8px 10px; border-radius: 8px; border: 1px solid #475569; background: #0f172a; color: #f8fafc; margin: 4px 0; }
-    button { cursor: pointer; background: #2563eb; border: none; font-weight: 600; }
-    button.secondary { background: #475569; }
-    button.danger { background: #b91c1c; padding: 4px 8px; font-size: 12px; }
-    table { width: 100%; border-collapse: collapse; font-size: 14px; }
-    th, td { border-bottom: 1px solid #334155; padding: 8px; text-align: left; }
-    .kpis { display: flex; gap: 12px; flex-wrap: wrap; margin-bottom: 16px; }
-    .kpi { background: #1e293b; padding: 12px 16px; border-radius: 10px; border: 1px solid #334155; min-width: 150px; }
-  </style>
-</head>
-<body>
-  <h1>Tableau de bord v2 — Entrées, TP1, TP2, TP3, Sorties</h1>
-  <div class="kpis" id="kpis"></div>
+data = store.summary()
+est = data["estimation"]
 
-  <div class="grid">
-    <div class="card">
-      <h3>Ajouter une mesure / référence</h3>
-      <form id="addForm">
-        <input id="source" placeholder="Source (ex: video_1.mp4 ou lot_a)" required />
-        <select id="kind">
-          <option value="inline">inline (données)</option>
-          <option value="data_file">data_file</option>
-          <option value="video_ref">video_ref (référence vidéo)</option>
-        </select>
-        <input id="weight" type="number" step="any" value="1" placeholder="Poids" />
-        <input id="entries" placeholder="Entrées (ex: 99, 100.5)" />
-        <input id="tp1" type="number" step="any" placeholder="TP1" />
-        <input id="tp2" type="number" step="any" placeholder="TP2" />
-        <input id="tp3" type="number" step="any" placeholder="TP3" />
-        <input id="exits" placeholder="Sorties (ex: 105, 110)" />
-        <button type="submit">Ajouter</button>
-      </form>
-    </div>
+c1, c2, c3, c4, c5, c6 = st.columns(6)
+c1.metric("Sources", data["counts"]["records"])
+c2.metric("Réf. vidéos", data["counts"]["video_refs"])
+c3.metric("Estimation cible TP", est["best_tp_estimate"] ?? "-")
+c4.metric("Fourchette TP", f"{est['tp_min'] ?? '-'} → {est['tp_max'] ?? '-'}")
+c5.metric("Flux net", est["net_flow"] ?? "-")
+c6.metric("Confiance", f"{int((est['confidence_score'] or 0) * 100)}%")
 
-    <div class="card">
-      <h3>Import / Export (SQLite activé)</h3>
-      <p>Importer un fichier <strong>.json</strong> ou <strong>.csv</strong> :</p>
-      <input type="file" id="fileInput" accept=".json,.csv" />
-      <button onclick="uploadFile()">Importer</button>
-      <div style="margin-top:12px;">
-        <a href="/api/export.csv"><button type="button" class="secondary">Export CSV</button></a>
-        <a href="/api/export.json"><button type="button" class="secondary">Export JSON</button></a>
-        <button type="button" class="secondary" onclick="resetData()">Vider</button>
-      </div>
-    </div>
-  </div>
+left, right = st.columns(2)
 
-  <div class="card" style="margin-bottom:20px;">
-    <canvas id="chart" height="90"></canvas>
-  </div>
+with left:
+    st.subheader("Ajouter une mesure / référence")
+    with st.form("add_form", clear_on_submit=True):
+        source = st.text_input("Source", placeholder="video_1.mp4 ou lot_a")
+        kind = st.selectbox("Type", ["inline", "data_file", "video_ref"])
+        weight = st.number_input("Poids", min_value=0.0001, value=1.0, step=0.1)
+        entries_raw = st.text_input("Entrées (séparées par virgule)", placeholder="99, 100.5")
+        tp1 = st.number_input("TP1", value=0.0, step=0.5)
+        tp2 = st.number_input("TP2", value=0.0, step=0.5)
+        tp3 = st.number_input("TP3", value=0.0, step=0.5)
+        exits_raw = st.text_input("Sorties (séparées par virgule)", placeholder="105, 110")
+        submitted = st.form_submit_button("Ajouter")
+        if submitted and source.strip():
+            store.add_record(
+                SessionRecord(
+                    source=source.strip(),
+                    kind=kind,
+                    weight=float(weight),
+                    tp1=float(tp1) if tp1 != 0.0 else None,
+                    tp2=float(tp2) if tp2 != 0.0 else None,
+                    tp3=float(tp3) if tp3 != 0.0 else None,
+                    entries=_parse_float_list(entries_raw),
+                    exits=_parse_float_list(exits_raw),
+                )
+            )
+            st.rerun()
 
-  <div class="card">
-    <h3>Sources enregistrées</h3>
-    <table>
-      <thead>
-        <tr><th>ID</th><th>Source</th><th>Type</th><th>Poids</th><th>Entrées</th><th>TP1</th><th>TP2</th><th>TP3</th><th>Sorties</th><th>Action</th></tr>
-      </thead>
-      <tbody id="rows"></tbody>
-    </table>
-  </div>
+with right:
+    st.subheader("Import / Export (SQLite)")
+    uploaded = st.file_uploader("Importer .json ou .csv", type=["json", "csv"])
+    if uploaded is not None and st.button("Importer le fichier"):
+        raw = uploaded.getvalue()
+        try:
+            if uploaded.name.lower().endswith(".csv"):
+                n = store.import_csv_bytes(raw, uploaded.name)
+            else:
+                n = store.import_json_bytes(raw, uploaded.name)
+            st.success(f"{n} ligne(s) importée(s).")
+            st.rerun()
+        except Exception as exc:
+            st.error(f"Erreur d'import : {exc}")
 
-  <script>
-    let chart;
-    const parseNums = (s) => s.split(',').map(x => parseFloat(x.trim())).filter(x => !Number.isNaN(x));
-
-    async function refresh() {
-      const res = await fetch('/api/summary');
-      const data = await res.json();
-      const est = data.estimation;
-
-      document.getElementById('kpis').innerHTML = `
-        <div class="kpi"><div>Sources</div><strong>${data.counts.records}</strong></div>
-        <div class="kpi"><div>Réf. vidéos</div><strong>${data.counts.video_refs}</strong></div>
-        <div class="kpi"><div>Estimation cible TP</div><strong>${est.best_tp_estimate ?? '-'}</strong></div>
-        <div class="kpi"><div>Fourchette TP</div><strong>${est.tp_min ?? '-'} → ${est.tp_max ?? '-'}</strong></div>
-        <div class="kpi"><div>Flux net</div><strong>${est.net_flow ?? '-'}</strong></div>
-        <div class="kpi"><div>Confiance</div><strong>${Math.round((est.confidence_score ?? 0) * 100)}%</strong></div>
-      `;
-
-      const labels = ['Entrées', 'TP1', 'TP2', 'TP3', 'Sorties'];
-      const keys = ['entries', 'tp1', 'tp2', 'tp3', 'exits'];
-      const simpleVals = keys.map(k => data.averages_simple[k] ?? 0);
-      const weightedVals = keys.map(k => data.averages_weighted[k] ?? 0);
-      const medianVals = keys.map(k => data.medians[k] ?? 0);
-
-      if (chart) chart.destroy();
-      chart = new Chart(document.getElementById('chart'), {
-        type: 'bar',
-        data: {
-          labels,
-          datasets: [
-            { label: 'Moyenne simple', data: simpleVals },
-            { label: 'Moyenne pondérée', data: weightedVals },
-            { label: 'Médiane', data: medianVals, type: 'line' },
-          ]
-        },
-        options: { responsive: true }
-      });
-
-      document.getElementById('rows').innerHTML = data.records.map(r => `
-        <tr>
-          <td>${r.id}</td>
-          <td>${r.source}</td>
-          <td>${r.kind}</td>
-          <td>${r.weight}</td>
-          <td>${r.entries.join(', ')}</td>
-          <td>${r.tp1 ?? '-'}</td>
-          <td>${r.tp2 ?? '-'}</td>
-          <td>${r.tp3 ?? '-'}</td>
-          <td>${r.exits.join(', ')}</td>
-          <td><button class="danger" onclick="deleteRecord(${r.id})">Suppr.</button></td>
-        </tr>
-      `).join('');
-    }
-
-    document.getElementById('addForm').addEventListener('submit', async (e) => {
-      e.preventDefault();
-      const payload = {
-        source: document.getElementById('source').value,
-        kind: document.getElementById('kind').value,
-        weight: parseFloat(document.getElementById('weight').value || '1'),
-        entries: parseNums(document.getElementById('entries').value),
-        tp1: document.getElementById('tp1').value ? parseFloat(document.getElementById('tp1').value) : null,
-        tp2: document.getElementById('tp2').value ? parseFloat(document.getElementById('tp2').value) : null,
-        tp3: document.getElementById('tp3').value ? parseFloat(document.getElementById('tp3').value) : null,
-        exits: parseNums(document.getElementById('exits').value),
-      };
-      await fetch('/api/records', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(payload) });
-      e.target.reset();
-      refresh();
-    });
-
-    async function deleteRecord(id) {
-      await fetch(`/api/records/${id}`, { method: 'DELETE' });
-      refresh();
-    }
-
-    async function uploadFile() {
-      const input = document.getElementById('fileInput');
-      if (!input.files.length) return;
-      const fd = new FormData();
-      fd.append('file', input.files[0]);
-      const res = await fetch('/api/import', { method: 'POST', body: fd });
-      const out = await res.json();
-      if (!res.ok) alert(out.detail || 'Erreur import');
-      refresh();
-    }
-
-    async function resetData() {
-      await fetch('/api/clear', { method: 'POST' });
-      refresh();
-    }
-
-    refresh();
-  </script>
-</body>
-</html>
-"""
-
-
-@app.get("/", response_class=HTMLResponse)
-def index() -> str:
-    return HTML_PAGE
-
-
-@app.get("/api/summary")
-def api_summary() -> dict:
-    return store.summary()
-
-
-@app.post("/api/records")
-def api_add_record(payload: RecordPayload) -> dict:
-    rec_id = store.add_record(payload)
-    return {"status": "ok", "id": rec_id, "source": payload.source}
-
-
-@app.delete("/api/records/{record_id}")
-def api_delete_record(record_id: int) -> dict:
-    if not store.delete_record(record_id):
-        raise HTTPException(status_code=404, detail="Enregistrement introuvable")
-    return {"status": "deleted", "id": record_id}
-
-
-@app.post("/api/import")
-async def api_import(file: UploadFile = File(...)) -> dict:
-    content = await file.read()
-    name = (file.filename or "upload").lower()
-    try:
-        if name.endswith(".csv"):
-            count = store.import_csv_bytes(content, file.filename or "upload.csv")
-        elif name.endswith(".json"):
-            count = store.import_json_bytes(content, file.filename or "upload.json")
-        else:
-            raise HTTPException(status_code=400, detail="Formats acceptés : .json ou .csv")
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=400, detail=f"Import invalide : {exc}") from exc
-    return {"status": "ok", "imported": count}
-
-
-@app.post("/api/clear")
-def api_clear() -> dict:
-    store.clear()
-    return {"status": "cleared"}
-
-
-@app.get("/api/export.json")
-def export_json() -> JSONResponse:
-    return JSONResponse(content=store.summary())
-
-
-@app.get("/api/export.csv")
-def export_csv() -> Response:
-    return Response(
-        content=store.to_csv(),
-        media_type="text/csv; charset=utf-8",
-        headers={"Content-Disposition": "attachment; filename=summary_metrics.csv"},
+    col_dl1, col_dl2, col_clr = st.columns(3)
+    col_dl1.download_button(
+        "Export CSV",
+        data=store.to_csv(),
+        file_name="summary_metrics.csv",
+        mime="text/csv",
     )
+    col_dl2.download_button(
+        "Export JSON",
+        data=json.dumps(data, indent=2, ensure_ascii=False),
+        file_name="summary.json",
+        mime="application/json",
+    )
+    if col_clr.button("Vider"):
+        store.clear()
+        st.rerun()
+
+st.subheader("Graphique comparatif")
+keys = ["entries", "tp1", "tp2", "tp3", "exits"]
+labels = ["Entrées", "TP1", "TP2", "TP3", "Sorties"]
+chart_df = pd.DataFrame(
+    {
+        "Moyenne simple": [data["averages_simple"][k] or 0.0 for k in keys],
+        "Moyenne pondérée": [data["averages_weighted"][k] or 0.0 for k in keys],
+        "Médiane": [data["medians"][k] or 0.0 for k in keys],
+    },
+    index=labels,
+)
+st.bar_chart(chart_df)
+
+st.subheader("Sources enregistrées")
+if data["records"]:
+    st.dataframe(pd.DataFrame(data["records"]), use_container_width=True)
+    del_id = st.number_input("ID à supprimer", min_value=1, step=1)
+    if st.button("Supprimer l'ID"):
+        if store.delete_record(int(del_id)):
+            st.rerun()
+        else:
+            st.warning("ID introuvable.")
+else:
+    st.info("Aucune source enregistrée.")
