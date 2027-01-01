@@ -41,7 +41,7 @@ CATALOGUE_FIGURES = [
 st.session_state.setdefault("nonce_fetch", 0)
 st.session_state.setdefault("zoom_pause_active", False)
 st.session_state.setdefault("zoom_reset_seq", 0)
-st.session_state.setdefault("nb_bougies_visibles", 120)
+st.session_state.setdefault("nb_bougies_visibles", 55)
 st.session_state.setdefault("alignement_direct", {})
 st.session_state.setdefault("dernier_alignement_log", {})
 st.session_state.setdefault("dernier_calcul_actif", {})
@@ -366,7 +366,7 @@ def calculer_volume_profile_veille(df_30: pd.DataFrame) -> dict:
 def calculer_frvp_structure(df: pd.DataFrame, hausse: bool) -> dict:
     if not verifier_df_valide(df, min_lignes=12):
         return {"valide": False, "poc_structure": None, "rejet_poc": False, "etat_retracement": "N/A", "resume": "FRVP N/A"}
-    fen = df.tail(48)
+    fen = df.tail(36)
     sw_l, sw_h = float(fen["Low"].min()), float(fen["High"].max())
     poc_s = float(fen["Close"].median())
     prix = float(fen["Close"].iloc[-1])
@@ -555,10 +555,18 @@ def normaliser_plan_avec_video_et_veille(
     vp, frvp, smc, s3b, fus = vp_veille or {}, frvp_struct or {}, smc_video or {}, setup_3b or {}, fusion_info or {}
     moy = vp.get("moy_veille") or {}
     mid_j1 = moy.get("mid_j1")
-    val_j1, vah_j1, poc_j1, high_j1, low_j1 = vp.get("val"), vp.get("vah"), vp.get("poc"), vp.get("high_j1"), vp.get("low_j1")
+    val_j1, vah_j1, poc_j1 = vp.get("val"), vp.get("vah"), vp.get("poc")
     poc_struct = frvp.get("poc_structure")
     sens_cible = 1 if est_hausse else -1
-    valide_video = bool((smc.get("valide") and smc.get("sens") == sens_cible) or (s3b.get("valide") and s3b.get("sens") == sens_cible) or (fus.get("valide") and fus.get("sens") == sens_cible) or (vp.get("valide") and vp.get("rejet_sens") == sens_cible) or (frvp.get("valide") and frvp.get("rejet_poc")))
+    valide_video = bool(
+        (smc.get("valide") and smc.get("sens") == sens_cible)
+        or (s3b.get("valide") and s3b.get("sens") == sens_cible)
+        or (fus.get("valide") and fus.get("sens") == sens_cible)
+        or (vp.get("valide") and vp.get("rejet_sens") == sens_cible)
+        or (frvp.get("valide") and frvp.get("rejet_poc"))
+    )
+    # Garde-fou : stop serré (max ~0.8% du prix pour éviter les marges énormes)
+    marge_stop_max = prix_act * 0.008
     if est_hausse:
         entree_n = float(entree)
         if isinstance(poc_struct, (int, float)) and 0 < float(poc_struct) <= prix_act * 1.003 and frvp.get("rejet_poc"):
@@ -567,12 +575,12 @@ def normaliser_plan_avec_video_et_veille(
             entree_n = min(entree_n, prix_act)
         stop_n = float(stop)
         if stop_n >= entree_n:
-            stop_n = max(1e-9, entree_n - max(abs(float(tp1) - entree_n) * 0.5, prix_act * 0.0025))
-        if isinstance(low_j1, (int, float)) and 0 < float(low_j1) < entree_n:
-            stop_n = min(stop_n, float(low_j1))
-        cibles_haut = [float(v) for v in (poc_j1, vah_j1, high_j1, frvp.get("swing_high"), tp1, tp2, tp3) if isinstance(v, (int, float)) and float(v) > entree_n]
-        tp3_n = max(cibles_haut) if cibles_haut else entree_n + max(entree_n - stop_n, prix_act * 0.004) * 1.8
-        return entree_n, stop_n, entree_n + (tp3_n - entree_n) * 0.40, entree_n + (tp3_n - entree_n) * 0.72, tp3_n, tp3_n, ("Vidéo Fusion/FRVP OK" if valide_video else "Moy. séance réf.")
+            stop_n = max(1e-9, entree_n - max(abs(float(tp1) - entree_n) * 0.45, prix_act * 0.0018))
+        stop_n = max(stop_n, entree_n - marge_stop_max)
+        cibles_haut = [float(v) for v in (poc_j1, vah_j1, tp1, tp2, tp3) if isinstance(v, (int, float)) and entree_n < float(v) <= entree_n * 1.025]
+        tp3_n = max(cibles_haut) if cibles_haut else entree_n + max(entree_n - stop_n, prix_act * 0.0025) * 1.6
+        return entree_n, stop_n, entree_n + (tp3_n - entree_n) * 0.40, entree_n + (tp3_n - entree_n) * 0.72, tp3_n, tp3_n, ("Vidéo Fusion/FRVP OK" if valide_video else "Stop serré auto.")
+
     entree_n = max(float(entree), prix_act)
     if isinstance(poc_struct, (int, float)) and float(poc_struct) >= prix_act * 0.997 and frvp.get("rejet_poc"):
         entree_n = float(poc_struct)
@@ -580,12 +588,11 @@ def normaliser_plan_avec_video_et_veille(
         entree_n = max(entree_n, prix_act)
     stop_n = float(stop)
     if stop_n <= entree_n:
-        stop_n = entree_n + max(abs(entree_n - float(tp1)) * 0.5, prix_act * 0.0025)
-    if isinstance(high_j1, (int, float)) and float(high_j1) > entree_n:
-        stop_n = max(stop_n, float(high_j1))
-    cibles_bas = [float(v) for v in (poc_j1, val_j1, low_j1, frvp.get("swing_low"), tp1, tp2, tp3) if isinstance(v, (int, float)) and 0 < float(v) < entree_n]
-    tp3_n = min(cibles_bas) if cibles_bas else max(1e-9, entree_n - max(stop_n - entree_n, prix_act * 0.004) * 1.8)
-    return entree_n, stop_n, entree_n - (entree_n - tp3_n) * 0.40, entree_n - (entree_n - tp3_n) * 0.72, tp3_n, tp3_n, ("Vidéo Fusion/FRVP OK" if valide_video else "Moy. séance réf.")
+        stop_n = entree_n + max(abs(entree_n - float(tp1)) * 0.45, prix_act * 0.0018)
+    stop_n = min(stop_n, entree_n + marge_stop_max)
+    cibles_bas = [float(v) for v in (poc_j1, val_j1, tp1, tp2, tp3) if isinstance(v, (int, float)) and entree_n * 0.975 <= float(v) < entree_n]
+    tp3_n = min(cibles_bas) if cibles_bas else max(1e-9, entree_n - max(stop_n - entree_n, prix_act * 0.0025) * 1.6)
+    return entree_n, stop_n, entree_n - (entree_n - tp3_n) * 0.40, entree_n - (entree_n - tp3_n) * 0.72, tp3_n, tp3_n, ("Vidéo Fusion/FRVP OK" if valide_video else "Stop serré auto.")
 
 
 def _clamp_y(y: int, h: int, margin_top: int, margin_bot: int = 24) -> int:
@@ -659,7 +666,7 @@ def obtenir_ajustement_auto(cle_mem: str) -> dict:
     return aj
 
 
-def auditer_bougies_graphique(df: pd.DataFrame, mult_stop_base: float, est_hausse_ref: bool | None = None, seuil_atr_stop: float = 0.85) -> dict:
+def auditer_bougies_graphique(df: pd.DataFrame, mult_stop_base: float, est_hausse_ref: bool | None = None, seuil_atr_stop: float = 0.65) -> dict:
     if not verifier_df_valide(df, min_lignes=25):
         return {"essais": 0, "gagnes": 0, "perdus": 0, "taux_reussite": 0.0, "stop_trop_court": 0, "mauvaise_entree": 0, "marqueurs": []}
     opens, highs, lows, closes, idx_arr = df["Open"].to_numpy(dtype=float), df["High"].to_numpy(dtype=float), df["Low"].to_numpy(dtype=float), df["Close"].to_numpy(dtype=float), df.index
@@ -670,7 +677,7 @@ def auditer_bougies_graphique(df: pd.DataFrame, mult_stop_base: float, est_hauss
         atr_i = float(atr_s.iloc[i]) if pd.notna(atr_s.iloc[i]) and atr_s.iloc[i] > 0 else closes[i] * 0.01
         hausse_i = bool(closes[i] >= opens[i]) if est_hausse_ref is None else bool(est_hausse_ref)
         entree_i = float(closes[i])
-        dist_stop = max(atr_i * mult_stop_base, entree_i * 0.0025)
+        dist_stop = max(atr_i * mult_stop_base, entree_i * 0.0018)
         stop_i = max(0.0001, entree_i - dist_stop) if hausse_i else entree_i + dist_stop
         cible_tp1 = max(float(np.max(highs[max(0, i - 2) : i + 2])) - entree_i, atr_i * 0.65)
         tp1_i = entree_i + cible_tp1 if hausse_i else max(0.0001, entree_i - cible_tp1)
@@ -705,8 +712,8 @@ def affiner_prochaine_bougie(cle_mem: str, audit_g1: dict, audit_g2: dict, prix_
     essais = int(audit_g1.get("essais", 0)) + int(audit_g2.get("essais", 0))
     motif = []
     if essais > 0 and sl_courts >= max(2, int(essais * 0.2)):
-        aj["mult_stop_bonus"] = float(np.clip(float(aj.get("mult_stop_bonus", 0.0)) + 0.15, -0.25, 0.80))
-        motif.append("SL élargi (+0.15 ATR)")
+        aj["mult_stop_bonus"] = float(np.clip(float(aj.get("mult_stop_bonus", 0.0)) + 0.08, -0.25, 0.35))
+        motif.append("SL ajusté (+0.08 ATR)")
     if essais > 0 and entrees_ko >= max(2, int(essais * 0.2)):
         aj["entree_factor"] = float(np.clip(float(aj.get("entree_factor", 1.0)) - 0.20, 0.25, 1.20))
         motif.append("Entrée rapprochée")
@@ -736,7 +743,7 @@ def executer_essais_historiques(cle_mem: str, df_graph: pd.DataFrame, mult_stop_
         atr_i = float(atr_s.iloc[i]) if pd.notna(atr_s.iloc[i]) and atr_s.iloc[i] > 0 else closes[i] * 0.01
         hausse_i = bool(closes[i] >= opens[i])
         entree_i = float(closes[i])
-        stop_dist = max(atr_i * mult_stop_base, entree_i * 0.0025)
+        stop_dist = max(atr_i * mult_stop_base, entree_i * 0.0018)
         tp1_i = entree_i + max(float(np.max(highs[max(0, i - 2) : i + 2])) - entree_i, atr_i * 0.65) * mult_tp1 if hausse_i else max(0.0001, entree_i - max(entree_i - float(np.min(lows[max(0, i - 2) : i + 2])), atr_i * 0.65) * mult_tp1)
         stop_i = max(0.0001, entree_i - stop_dist) if hausse_i else entree_i + stop_dist
         essais += 1
@@ -887,14 +894,14 @@ def estimer_prochaine_bougie_et_auto_corriger(cible: dict) -> dict:
     corps_proj = atr * (0.45 + min(0.45, abs(score) * 0.08))
     entree_est = float(cible["entree"])
     if sens_proj >= 0:
-        stop_est = min(float(cible["stop"]), prix - atr * 0.85)
-        tp1_est = max(float(cible["tp1"]), prix + max(corps_proj, atr * 0.7))
+        stop_est = max(float(cible["stop"]), prix - atr * 0.55)
+        tp1_est = max(float(cible["tp1"]), prix + max(corps_proj, atr * 0.65))
         close_proj = prix + corps_proj
         high_proj = close_proj + atr * 0.35
         low_proj = min(prix - atr * 0.25, stop_est * 0.5 + prix * 0.5)
     else:
-        stop_est = max(float(cible["stop"]), prix + atr * 0.85)
-        tp1_est = min(float(cible["tp1"]), prix - max(corps_proj, atr * 0.7))
+        stop_est = min(float(cible["stop"]), prix + atr * 0.55)
+        tp1_est = min(float(cible["tp1"]), prix - max(corps_proj, atr * 0.65))
         close_proj = prix - corps_proj
         low_proj = close_proj - atr * 0.35
         high_proj = max(prix + atr * 0.25, stop_est * 0.5 + prix * 0.5)
@@ -914,7 +921,7 @@ def estimer_prochaine_bougie_et_auto_corriger(cible: dict) -> dict:
             entrees_ko = int(audit.get("mauvaise_entree", 0))
             if sl_courts >= entrees_ko:
                 diagnostic = "KO — Faux mouvement / SL trop proche du bruit"
-                correction = "Élargir le SL (+0.2 ATR) ou attendre le reclaim"
+                correction = "Élargir le SL (+0.1 ATR) ou attendre le reclaim"
             else:
                 diagnostic = "KO — Entrée trop tôt avant confirmation"
                 correction = "Exiger clôture/rejet sur POC ou bloc avant entrée"
@@ -1044,10 +1051,10 @@ def construire_decision_simple(cible: dict) -> dict:
 
 
 config_horizon = {
-    "5m (scalp XTB)": {"periode": "5d", "intervalle": "5m", "mult_stop": 1.00},
-    "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 1.05},
-    "1h (moyen)": {"periode": "2mo", "intervalle": "1h", "mult_stop": 1.15},
-    "1d (journalier)": {"periode": "1y", "intervalle": "1d", "mult_stop": 1.25},
+    "5m (scalp XTB)": {"periode": "5d", "intervalle": "5m", "mult_stop": 0.65},
+    "15m (rapide)": {"periode": "10d", "intervalle": "15m", "mult_stop": 0.70},
+    "1h (moyen)": {"periode": "2mo", "intervalle": "1h", "mult_stop": 0.75},
+    "1d (journalier)": {"periode": "1y", "intervalle": "1d", "mult_stop": 0.80},
 }
 config_chiffres_rapides = {
     "1m (vérifié)": {"periode": "1d", "intervalle": "1m"},
@@ -1199,21 +1206,22 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     audit_g1 = auditer_bougies_graphique(df_g, cfg["mult_stop"], est_hausse_ref=hausse_b)
     audit_g2 = auditer_bougies_graphique(df_30, cfg["mult_stop"], est_hausse_ref=hausse_b)
 
+    dist_s = max(atr_g * max(0.35, cfg["mult_stop"] + float(aj["mult_stop_bonus"])), prix_v * 0.0018)
+    dist_s = min(dist_s, prix_v * 0.0075)
     if frvp_struct["valide"] and frvp_struct["poc_structure"] is not None:
         poc_s = float(frvp_struct["poc_structure"])
         entree_v = poc_s if frvp_struct["rejet_poc"] else (min(prix_v, poc_s) if hausse_b else max(prix_v, poc_s))
         if hausse_b:
-            stop_v = max(0.0001, min(float(frvp_struct["swing_low"]), entree_v - max(atr_g * 0.9, prix_v * 0.0025)))
-            tp3_v = max(float(frvp_struct["swing_high"]), vp_veille.get("vah") or entree_v, entree_v + max(atr_g * 1.8, prix_v * 0.006))
+            stop_v = max(0.0001, entree_v - dist_s)
+            tp3_v = entree_v + max(dist_s * 1.8, atr_g * 1.2)
         else:
-            stop_v = max(float(frvp_struct["swing_high"]), entree_v + max(atr_g * 0.9, prix_v * 0.0025))
-            tp3_v = max(0.0001, min(float(frvp_struct["swing_low"]), vp_veille.get("val") or entree_v, entree_v - max(atr_g * 1.8, prix_v * 0.006)))
+            stop_v = entree_v + dist_s
+            tp3_v = max(0.0001, entree_v - max(dist_s * 1.8, atr_g * 1.2))
         tp1_v, tp2_v = entree_v + (tp3_v - entree_v) * 0.45, entree_v + (tp3_v - entree_v) * 0.75
     else:
-        dist_s = max(atr_g * max(0.5, cfg["mult_stop"] + float(aj["mult_stop_bonus"])), prix_v * 0.0025)
-        entree_v = prix_v + (spread_val if hausse_b else 0.0)
-        tp1_v = entree_v + max(atr_g * 0.65, prix_v * 0.0022) if hausse_b else max(0.0001, entree_v - max(atr_g * 0.65, prix_v * 0.0022))
-        pas = max(atr_g * 0.75, prix_v * 0.003)
+        entree_v = prix_v + (spread_val * 0.25 if hausse_b else 0.0)
+        tp1_v = entree_v + max(atr_g * 0.65, prix_v * 0.0020) if hausse_b else max(0.0001, entree_v - max(atr_g * 0.65, prix_v * 0.0020))
+        pas = max(atr_g * 0.55, prix_v * 0.0018)
         tp2_v = tp1_v + pas if hausse_b else max(0.0001, tp1_v - pas)
         tp3_v = tp2_v + pas if hausse_b else max(0.0001, tp2_v - pas)
         stop_v = max(0.0001, entree_v - dist_s) if hausse_b else entree_v + dist_s
@@ -1221,7 +1229,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     affin = affiner_prochaine_bougie(cle_mem, audit_g1, audit_g2, prix_v, entree_v, hausse_b)
     if auto_affinage_actif:
         entree_v = float(affin["entree_affine"])
-        dist_aff = max(atr_g * max(0.5, cfg["mult_stop"] + float(affin["mult_stop_bonus"])), prix_v * 0.0025)
+        dist_aff = min(max(atr_g * max(0.35, cfg["mult_stop"] + float(affin["mult_stop_bonus"])), prix_v * 0.0018), prix_v * 0.0075)
         stop_v = max(0.0001, entree_v - dist_aff) if hausse_b else entree_v + dist_aff
         tp1_v, tp2_v = entree_v + (tp3_v - entree_v) * 0.45, entree_v + (tp3_v - entree_v) * 0.75
 
@@ -1364,14 +1372,14 @@ def afficher_legende_pie(avec_vp: bool = False) -> None:
 
 def afficher_graphique_seul(cible: dict) -> None:
     df_full = cible["df"]
-    df_cible = df_full.tail(min(len(df_full), max(30, int(st.session_state.get("nb_bougies_visibles", 120)))))
+    df_cible = df_full.tail(min(len(df_full), max(20, int(st.session_state.get("nb_bougies_visibles", 55)))))
     bz1, bz2, bz3, bz4 = st.columns(4)
     if bz1.button("➖ Dézoomer", use_container_width=True):
-        st.session_state.nb_bougies_visibles = min(len(df_full), int(st.session_state.nb_bougies_visibles * 1.5))
+        st.session_state.nb_bougies_visibles = min(len(df_full), int(st.session_state.nb_bougies_visibles * 1.4))
         st.session_state.zoom_reset_seq += 1
         st.rerun()
     if bz2.button("➕ Zoomer", use_container_width=True):
-        st.session_state.nb_bougies_visibles = max(40, int(st.session_state.nb_bougies_visibles * 0.7))
+        st.session_state.nb_bougies_visibles = max(20, int(st.session_state.nb_bougies_visibles * 0.65))
         st.session_state.zoom_reset_seq += 1
         st.rerun()
     if bz3.button("🔄 Tout voir", use_container_width=True):
@@ -1389,7 +1397,7 @@ def afficher_graphique_seul(cible: dict) -> None:
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.07, row_heights=[0.79, 0.21], subplot_titles=("Prix, Fusion Bougies, FRVP, Courbe Nouvelles Règles & Niveaux", "RSI (14)"))
     fig.add_trace(go.Candlestick(x=df_cible.index, open=df_cible["Open"], high=df_cible["High"], low=df_cible["Low"], close=df_cible["Close"], name="Prix", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")), row=1, col=1)
     if afficher_zones_smc:
-        x0_z, x1_z = df_cible.index[max(0, len(df_cible) - 24)], df_cible.index[-1]
+        x0_z, x1_z = df_cible.index[max(0, len(df_cible) - 20)], df_cible.index[-1]
         for zone, col, fill in [
             (smc_vid.get("ob_zone"), "#60a5fa", "rgba(96, 165, 250, 0.14)"),
             (smc_vid.get("fvg_zone"), "#a78bfa", "rgba(167, 139, 250, 0.16)"),
@@ -1427,7 +1435,7 @@ def afficher_graphique_seul(cible: dict) -> None:
     fig.add_trace(go.Scatter(x=df_cible.index, y=df_cible["RSI_14"], name="RSI", line=dict(color="#c084fc", width=1.8)), row=2, col=1)
     fig.add_hline(y=70, line_dash="dot", line_color="#f87171", row=2, col=1)
     fig.add_hline(y=30, line_dash="dot", line_color="#34d399", row=2, col=1)
-    fig.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", autosize=True, height=780, dragmode="pan", xaxis_rangeslider_visible=False, hovermode="x unified", legend=dict(orientation="h", yanchor="top", y=-0.11, xanchor="left", x=0.0, font=dict(size=8.5), bgcolor="rgba(15, 23, 42, 0.75)", tracegroupgap=6), margin=dict(l=2, r=82, t=36, b=88), uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}")
+    fig.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", autosize=True, height=900, dragmode="pan", xaxis_rangeslider_visible=False, hovermode="x unified", legend=dict(orientation="h", yanchor="top", y=-0.10, xanchor="left", x=0.0, font=dict(size=8.5), bgcolor="rgba(15, 23, 42, 0.75)", tracegroupgap=6), margin=dict(l=2, r=84, t=36, b=88), uirevision=f"{actif_cible}_{horizon_choix}_{st.session_state.zoom_reset_seq}")
     fig.update_yaxes(tickfont=dict(size=8.5), side="left", row=1, col=1)
     fig.update_yaxes(tickfont=dict(size=8.5), side="left", row=2, col=1)
     fig.update_xaxes(tickfont=dict(size=8.5))
@@ -1444,7 +1452,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
     sens_prob = "HAUSSE probable" if cible.get("est_hausse") else "BAISSE probable"
     st.markdown(f"### 📦 Graphique 2 — M30 Sessions & Volume Profile réf. ({vp['date_veille']}) • **{sens_prob}** • *{cible.get('badge_fig_m30', 'Neutre')}*")
     st.markdown(construire_carte_niveaux(cible, f'{actif_cible} (M30 • réf. {vp["date_veille"]})', avec_journee=True), unsafe_allow_html=True)
-    df_v = df_30.tail(min(len(df_30), 160))
+    df_v = df_30.tail(min(len(df_30), 90))
     fig_vp = make_subplots(rows=1, cols=2, shared_yaxes=True, column_widths=[0.84, 0.16], horizontal_spacing=0.012)
     fig_vp.add_trace(go.Candlestick(x=df_v.index, open=df_v["Open"], high=df_v["High"], low=df_v["Low"], close=df_v["Close"], name="M30", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")), row=1, col=1)
     jours_v = pd.Series(df_v.index.date)
@@ -1466,7 +1474,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
             if pts:
                 fig_vp.add_trace(go.Scatter(x=[m["x"] for m in pts], y=[m["y"] for m in pts], mode="markers", name=f"M30 {issue}", marker=dict(symbol=sym, size=8, color=col)), row=1, col=1)
     fig_vp.add_trace(go.Bar(x=vp["bins_vol"], y=vp["bins_prix"], orientation="h", name="Profil réf.", marker=dict(color="rgba(56, 189, 248, 0.45)")), row=1, col=2)
-    fig_vp.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", autosize=True, height=680, xaxis_rangeslider_visible=False, legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0.0, font=dict(size=8.5), bgcolor="rgba(15, 23, 42, 0.75)", tracegroupgap=6), margin=dict(l=2, r=86, t=34, b=88))
+    fig_vp.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", autosize=True, height=800, xaxis_rangeslider_visible=False, legend=dict(orientation="h", yanchor="top", y=-0.11, xanchor="left", x=0.0, font=dict(size=8.5), bgcolor="rgba(15, 23, 42, 0.75)", tracegroupgap=6), margin=dict(l=2, r=86, t=34, b=88))
     fig_vp.update_yaxes(tickfont=dict(size=8.5), row=1, col=1)
     fig_vp.update_xaxes(tickfont=dict(size=8.5), row=1, col=1)
     fig_vp.update_xaxes(showticklabels=False, row=1, col=2)
@@ -1480,7 +1488,7 @@ def afficher_graphique_sneaky_pivot(cible: dict) -> None:
     df_15, sp, fus = cible.get("df_m15"), cible.get("sneaky_info", {}), cible.get("fusion_info", {})
     if df_15 is None or df_15.empty or not sp.get("valide"):
         return
-    df_s = df_15.tail(min(len(df_15), 140))
+    df_s = df_15.tail(min(len(df_15), 80))
     kal_h, kal_l = float(sp["kal_high"]), float(sp["kal_low"])
     next_h, next_l = float(sp["next_high"]), float(sp["next_low"])
     zone, action = sp["zone"], sp["action"]
@@ -1511,7 +1519,7 @@ def afficher_graphique_sneaky_pivot(cible: dict) -> None:
     fig_sp.add_annotation(x=x1, y=max(next_h, kal_h), text="VENDRE UNIQUEMENT", showarrow=False, xanchor="right", yanchor="bottom", font=dict(size=9, color="#fca5a5"))
     fig_sp.add_annotation(x=x1, y=0.5 * (kal_h + kal_l), text="NE RIEN FAIRE", showarrow=False, xanchor="right", yanchor="middle", font=dict(size=9, color="#cbd5e1"))
     fig_sp.add_annotation(x=x1, y=min(next_l, kal_l), text="ACHETER UNIQUEMENT", showarrow=False, xanchor="right", yanchor="top", font=dict(size=9, color="#6ee7b7"))
-    fig_sp.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", autosize=True, height=620, xaxis_rangeslider_visible=False, hovermode="x unified", legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0.0, font=dict(size=8.5)), margin=dict(l=2, r=92, t=28, b=76))
+    fig_sp.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", autosize=True, height=740, xaxis_rangeslider_visible=False, hovermode="x unified", legend=dict(orientation="h", yanchor="top", y=-0.11, xanchor="left", x=0.0, font=dict(size=8.5)), margin=dict(l=2, r=92, t=28, b=76))
     fig_sp.update_yaxes(tickfont=dict(size=8.5))
     fig_sp.update_xaxes(tickfont=dict(size=8.5))
     afficher_plotly_plein_ecran(fig_sp, key=f"chart_sneaky_{actif_cible}", config={"scrollZoom": True, "displayModeBar": True})
@@ -1521,7 +1529,7 @@ def afficher_graphique_sneaky_pivot(cible: dict) -> None:
 def afficher_graphique_4_projection_et_audit(cible: dict) -> None:
     if not afficher_graph_4_proj:
         return
-    df = cible["df"].tail(80).copy()
+    df = cible["df"].tail(45).copy()
     if df.empty:
         return
     est = estimer_prochaine_bougie_et_auto_corriger(cible)
@@ -1583,8 +1591,8 @@ def afficher_graphique_4_projection_et_audit(cible: dict) -> None:
 
     fig4.update_layout(
         template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827",
-        autosize=True, height=560, xaxis_rangeslider_visible=False, hovermode="x unified",
-        legend=dict(orientation="h", yanchor="top", y=-0.12, xanchor="left", x=0.0, font=dict(size=8.5)),
+        autosize=True, height=690, xaxis_rangeslider_visible=False, hovermode="x unified",
+        legend=dict(orientation="h", yanchor="top", y=-0.11, xanchor="left", x=0.0, font=dict(size=8.5)),
         margin=dict(l=2, r=92, t=28, b=76),
     )
     fig4.update_yaxes(tickfont=dict(size=8.5))
