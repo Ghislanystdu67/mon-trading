@@ -5,7 +5,6 @@ import io
 import json
 import sqlite3
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 from statistics import mean, median, pstdev
 from typing import Iterable
@@ -14,13 +13,11 @@ import pandas as pd
 import streamlit as st
 
 DB_PATH = Path("analytics.db")
-DEFAULT_MONTH = datetime.now().strftime("%Y-%m")
 
 
 @dataclass
 class SessionRecord:
     source: str
-    month: str = DEFAULT_MONTH
     kind: str = "inline"  # "video_ref" | "data_file" | "inline"
     weight: float = 1.0
     tp1: float | None = None
@@ -59,12 +56,7 @@ def _parse_float_list(raw: str | None) -> list[float]:
     if not raw:
         return []
     parts = raw.replace(";", "|").replace(",", "|").split("|")
-    out: list[float] = []
-    for p in parts:
-        s = p.strip()
-        if s:
-            out.append(float(s))
-    return out
+    return [float(p.strip()) for p in parts if p.strip()]
 
 
 def _parse_optional_float(raw: str | None) -> float | None:
@@ -95,7 +87,6 @@ class AnalyticsStore:
                 CREATE TABLE IF NOT EXISTS records (
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     source TEXT NOT NULL,
-                    month TEXT NOT NULL DEFAULT '2027-01',
                     kind TEXT NOT NULL,
                     weight REAL NOT NULL,
                     tp1 REAL,
@@ -106,20 +97,11 @@ class AnalyticsStore:
                 )
                 """
             )
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(records)").fetchall()}
-            if "month" not in cols:
-                conn.execute(
-                    f"ALTER TABLE records ADD COLUMN month TEXT NOT NULL DEFAULT '{DEFAULT_MONTH}'"
-                )
 
     def _seed_examples(self) -> None:
         samples = [
-            SessionRecord("lot_aout", "2026-08", "inline", 1.0, 101.5, 105.0, 109.0, [98.5, 99.5], [104.0, 108.0]),
-            SessionRecord("lot_sept", "2026-09", "inline", 1.0, 102.0, 106.5, 111.0, [99.0, 100.5], [105.0, 110.0]),
-            SessionRecord("lot_oct", "2026-10", "inline", 1.2, 102.8, 107.2, 112.0, [99.8, 101.0], [106.5, 111.2]),
-            SessionRecord("lot_nov", "2026-11", "inline", 1.3, 103.2, 107.8, 112.8, [100.2, 101.4], [107.0, 112.0]),
-            SessionRecord("lot_dec", "2026-12", "inline", 1.5, 103.5, 108.0, 113.0, [100.0, 101.2], [107.0, 112.5]),
-            SessionRecord("lot_jan", "2027-01", "inline", 1.5, 104.0, 108.6, 113.8, [100.5, 101.8], [108.0, 113.2]),
+            SessionRecord("exemple_1", "inline", 1.0, 102.0, 106.5, 111.0, [99.0, 100.5], [105.0, 110.0]),
+            SessionRecord("exemple_2", "inline", 1.5, 103.5, 108.0, 113.0, [100.0, 101.2], [107.0, 112.5]),
         ]
         for rec in samples:
             self.add_record(rec)
@@ -133,41 +115,37 @@ class AnalyticsStore:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT id, source, month, kind, weight, tp1, tp2, tp3, entries_json, exits_json
+                SELECT id, source, kind, weight, tp1, tp2, tp3, entries_json, exits_json
                 FROM records
-                ORDER BY month ASC, id ASC
+                ORDER BY id ASC
                 """
             ).fetchall()
-        out: list[tuple[int, SessionRecord]] = []
-        for row_id, source, month, kind, weight, tp1, tp2, tp3, entries_json, exits_json in rows:
-            out.append(
-                (
-                    int(row_id),
-                    SessionRecord(
-                        source=source,
-                        month=month or DEFAULT_MONTH,
-                        kind=kind,
-                        weight=float(weight),
-                        tp1=tp1,
-                        tp2=tp2,
-                        tp3=tp3,
-                        entries=json.loads(entries_json),
-                        exits=json.loads(exits_json),
-                    ),
-                )
+        return [
+            (
+                int(row_id),
+                SessionRecord(
+                    source=source,
+                    kind=kind,
+                    weight=float(weight),
+                    tp1=tp1,
+                    tp2=tp2,
+                    tp3=tp3,
+                    entries=json.loads(entries_json),
+                    exits=json.loads(exits_json),
+                ),
             )
-        return out
+            for row_id, source, kind, weight, tp1, tp2, tp3, entries_json, exits_json in rows
+        ]
 
     def add_record(self, rec: SessionRecord) -> int:
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO records (source, month, kind, weight, tp1, tp2, tp3, entries_json, exits_json)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO records (source, kind, weight, tp1, tp2, tp3, entries_json, exits_json)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     rec.source,
-                    rec.month.strip() or DEFAULT_MONTH,
                     rec.kind,
                     max(0.0001, float(rec.weight)),
                     rec.tp1,
@@ -196,7 +174,6 @@ class AnalyticsStore:
             self.add_record(
                 SessionRecord(
                     source=str(item.get("source") or f"{filename}#{idx}"),
-                    month=str(item.get("month") or DEFAULT_MONTH),
                     kind=str(item.get("kind") or "data_file"),
                     weight=max(0.0001, float(item.get("weight") or 1.0)),
                     tp1=float(item["tp1"]) if item.get("tp1") is not None else None,
@@ -210,14 +187,12 @@ class AnalyticsStore:
         return added
 
     def import_csv_bytes(self, content: bytes, filename: str) -> int:
-        text = content.decode("utf-8")
-        reader = csv.DictReader(io.StringIO(text))
+        reader = csv.DictReader(io.StringIO(content.decode("utf-8")))
         added = 0
         for idx, row in enumerate(reader, start=1):
             self.add_record(
                 SessionRecord(
                     source=(row.get("source") or f"{filename}#row{idx}").strip(),
-                    month=(row.get("month") or DEFAULT_MONTH).strip(),
                     kind=(row.get("kind") or "data_file").strip(),
                     weight=max(0.0001, float(row.get("weight") or 1.0)),
                     tp1=_parse_optional_float(row.get("tp1")),
@@ -230,7 +205,8 @@ class AnalyticsStore:
             added += 1
         return added
 
-    def compute_summary(self, indexed: list[tuple[int, SessionRecord]]) -> dict:
+    def summary(self) -> dict:
+        indexed = self.list_records()
         recs = [r for _, r in indexed]
         all_entries = [x for r in recs for x in r.entries]
         all_exits = [x for r in recs for x in r.exits]
@@ -254,30 +230,6 @@ class AnalyticsStore:
             if (w_exits is not None and w_entries is not None)
             else None
         )
-
-        months = sorted({r.month for r in recs})
-        monthly_rows = []
-        for m in months:
-            m_recs = [r for r in recs if r.month == m]
-            m_entries = [x for r in m_recs for x in r.entries]
-            m_exits = [x for r in m_recs for x in r.exits]
-            m_w_entries = _safe_weighted_mean((mean(r.entries), r.weight) for r in m_recs if r.entries)
-            m_w_exits = _safe_weighted_mean((mean(r.exits), r.weight) for r in m_recs if r.exits)
-            monthly_rows.append(
-                {
-                    "month": m,
-                    "entries_avg": _safe_mean(m_entries) or 0.0,
-                    "tp1_avg": _safe_weighted_mean((r.tp1, r.weight) for r in m_recs) or 0.0,
-                    "tp2_avg": _safe_weighted_mean((r.tp2, r.weight) for r in m_recs) or 0.0,
-                    "tp3_avg": _safe_weighted_mean((r.tp3, r.weight) for r in m_recs) or 0.0,
-                    "exits_avg": _safe_mean(m_exits) or 0.0,
-                    "net_flow": (
-                        round(m_w_exits - m_w_entries, 4)
-                        if (m_w_exits is not None and m_w_entries is not None)
-                        else 0.0
-                    ),
-                }
-            )
 
         return {
             "counts": {
@@ -321,11 +273,9 @@ class AnalyticsStore:
                 "net_flow": net_flow,
                 "confidence_score": round(min(1.0, len(recs) / 10.0), 2),
             },
-            "monthly": monthly_rows,
             "records": [
                 {
                     "id": row_id,
-                    "month": r.month,
                     "source": r.source,
                     "kind": r.kind,
                     "weight": r.weight,
@@ -339,7 +289,8 @@ class AnalyticsStore:
             ],
         }
 
-    def to_csv(self, data: dict) -> str:
+    def to_csv(self) -> str:
+        s = self.summary()
         buf = io.StringIO()
         writer = csv.writer(buf)
         writer.writerow(["metric", "simple_avg", "weighted_avg", "median", "std_dev"])
@@ -353,10 +304,10 @@ class AnalyticsStore:
             writer.writerow(
                 [
                     label,
-                    data["averages_simple"][key],
-                    data["averages_weighted"][key],
-                    data["medians"][key],
-                    data["dispersion_std"][key],
+                    s["averages_simple"][key],
+                    s["averages_weighted"][key],
+                    s["medians"][key],
+                    s["dispersion_std"][key],
                 ]
             )
         return buf.getvalue()
@@ -367,20 +318,7 @@ store = AnalyticsStore()
 
 st.title("Tableau de bord — Entrées, TP1, TP2, TP3, Sorties")
 
-all_indexed = store.list_records()
-all_months = sorted({r.month for _, r in all_indexed})
-selected_months = st.multiselect(
-    "Filtrer par mois (à jour)",
-    options=all_months,
-    default=all_months,
-)
-
-filtered_indexed = (
-    [item for item in all_indexed if item[1].month in selected_months]
-    if selected_months
-    else all_indexed
-)
-data = store.compute_summary(filtered_indexed)
+data = store.summary()
 est = data["estimation"]
 
 c1, c2, c3, c4, c5, c6 = st.columns(6)
@@ -396,21 +334,18 @@ left, right = st.columns(2)
 with left:
     st.subheader("Ajouter une mesure / référence")
     with st.form("add_form", clear_on_submit=True):
-        source = st.text_input("Source", placeholder="video_1.mp4 ou lot_jan")
-        month = st.text_input("Mois (AAAA-MM)", value=DEFAULT_MONTH)
+        source = st.text_input("Source", placeholder="video_1.mp4 ou lot_a")
         kind = st.selectbox("Type", ["inline", "data_file", "video_ref"])
         weight = st.number_input("Poids", min_value=0.0001, value=1.0, step=0.1)
-        entries_raw = st.text_input("Entrées (séparées par virgule)", placeholder="100.5, 101.8")
+        entries_raw = st.text_input("Entrées (séparées par virgule)", placeholder="99, 100.5")
         tp1 = st.number_input("TP1", value=0.0, step=0.5)
         tp2 = st.number_input("TP2", value=0.0, step=0.5)
         tp3 = st.number_input("TP3", value=0.0, step=0.5)
-        exits_raw = st.text_input("Sorties (séparées par virgule)", placeholder="108, 113.2")
-        submitted = st.form_submit_button("Ajouter")
-        if submitted and source.strip():
+        exits_raw = st.text_input("Sorties (séparées par virgule)", placeholder="105, 110")
+        if st.form_submit_button("Ajouter") and source.strip():
             store.add_record(
                 SessionRecord(
                     source=source.strip(),
-                    month=month.strip() or DEFAULT_MONTH,
                     kind=kind,
                     weight=float(weight),
                     tp1=float(tp1) if tp1 != 0.0 else None,
@@ -428,10 +363,11 @@ with right:
     if uploaded is not None and st.button("Importer le fichier"):
         raw = uploaded.getvalue()
         try:
-            if uploaded.name.lower().endswith(".csv"):
-                n = store.import_csv_bytes(raw, uploaded.name)
-            else:
-                n = store.import_json_bytes(raw, uploaded.name)
+            n = (
+                store.import_csv_bytes(raw, uploaded.name)
+                if uploaded.name.lower().endswith(".csv")
+                else store.import_json_bytes(raw, uploaded.name)
+            )
             st.success(f"{n} ligne(s) importée(s).")
             st.rerun()
         except Exception as exc:
@@ -440,7 +376,7 @@ with right:
     col_dl1, col_dl2, col_clr = st.columns(3)
     col_dl1.download_button(
         "Export CSV",
-        data=store.to_csv(data),
+        data=store.to_csv(),
         file_name="summary_metrics.csv",
         mime="text/csv",
     )
@@ -455,11 +391,11 @@ with right:
         st.rerun()
 
 g1, g2 = st.columns(2)
+keys = ["entries", "tp1", "tp2", "tp3", "exits"]
+labels = ["Entrées", "TP1", "TP2", "TP3", "Sorties"]
 
 with g1:
-    st.subheader("Graphique comparatif (Moyennes & Médiane)")
-    keys = ["entries", "tp1", "tp2", "tp3", "exits"]
-    labels = ["Entrées", "TP1", "TP2", "TP3", "Sorties"]
+    st.subheader("Graphique comparatif")
     comp_df = pd.DataFrame(
         {
             "Moyenne simple": [data["averages_simple"][k] or 0.0 for k in keys],
@@ -471,22 +407,6 @@ with g1:
     st.bar_chart(comp_df)
 
 with g2:
-    st.subheader("Évolution mensuelle (TP1 / TP2 / TP3)")
-    if data["monthly"]:
-        m_df = pd.DataFrame(data["monthly"]).set_index("month")
-        st.line_chart(m_df[["tp1_avg", "tp2_avg", "tp3_avg"]])
-    else:
-        st.info("Aucune donnée mensuelle.")
-
-g3, g4 = st.columns(2)
-
-with g3:
-    st.subheader("Flux net mensuel")
-    if data["monthly"]:
-        m_df = pd.DataFrame(data["monthly"]).set_index("month")
-        st.area_chart(m_df[["net_flow", "entries_avg", "exits_avg"]])
-
-with g4:
     st.subheader("Dispersion (Écart-type)")
     std_df = pd.DataFrame(
         {"Écart-type": [data["dispersion_std"][k] or 0.0 for k in keys]},
