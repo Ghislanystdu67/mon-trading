@@ -52,6 +52,7 @@ st.session_state.setdefault("plans_actifs", {})
 st.session_state.setdefault("briefs_veille", {})
 st.session_state.setdefault("journal_virtuel", [])
 st.session_state.setdefault("dernier_cycle_30m", "")
+st.session_state.setdefault("derniere_analyse_xtb", {})
 
 if FICHIER_MEMOIRE.exists() and not st.session_state.get("_memoire_chargee"):
     try:
@@ -200,7 +201,7 @@ def _df_synthetique(symbole: str, periode: str, intervalle: str) -> pd.DataFrame
     return pd.DataFrame({"Open": opens, "High": highs, "Low": lows, "Close": closes, "Volume": vols}, index=idx)
 
 
-@st.cache_data(ttl=25, show_spinner=False)
+@st.cache_data(ttl=2, show_spinner=False)
 def _fetch_yf(symbole: str, periode: str, intervalle: str, nonce: int) -> pd.DataFrame:
     if yf is None:
         return pd.DataFrame()
@@ -259,10 +260,6 @@ def afficher_plotly_plein_ecran(fig, key: str, config: dict | None = None) -> No
     st.plotly_chart(fig, use_container_width=True, key=key, config=config or {"scrollZoom": True, "displayModeBar": True})
 
 
-def extraire_texte_ocr(img: Image.Image) -> str:
-    return ""
-
-
 def detecter_ut_depuis_texte(texte: str, nom_fich: str) -> str:
     t = f"{texte} {nom_fich}".lower()
     if "1d" in t or "daily" in t:
@@ -274,8 +271,105 @@ def detecter_ut_depuis_texte(texte: str, nom_fich: str) -> str:
     return "5m"
 
 
-def extraire_prix_candidats_ocr(texte: str, prix_ref: float) -> list[float]:
-    return []
+def analyser_capture_xtb_visuelle(img: Image.Image) -> dict:
+    """Analyse la zone graphique d'une capture XTB (bougies vertes/rouges, pente, dernière bougie)."""
+    arr = np.asarray(img.convert("RGB"), dtype=np.float32)
+    h, w, _ = arr.shape
+    y0, y1 = int(h * 0.14), int(h * 0.84)
+    x0, x1 = int(w * 0.04), int(w * 0.88)
+    zone = arr[y0:y1, x0:x1]
+    if zone.size == 0:
+        return {"biais": 0, "label": "NEUTRE", "conf": 50, "ratio_vert": 0.5, "pente": 0.0, "prochaine_bougie": "NEUTRE"}
+
+    r, g, b = zone[:, :, 0], zone[:, :, 1], zone[:, :, 2]
+    mask_vert = (g > r + 14) & (g > b + 6)
+    mask_rouge = (r > g + 14) & (r > b + 6)
+    n_v = float(np.sum(mask_vert))
+    n_r = float(np.sum(mask_rouge))
+    total = max(n_v + n_r, 1.0)
+    ratio_vert = n_v / total
+
+    mid_x = max(1, zone.shape[1] // 2)
+    left_y = np.where(mask_vert[:, :mid_x] | mask_rouge[:, :mid_x])[0]
+    right_y = np.where(mask_vert[:, mid_x:] | mask_rouge[:, mid_x:])[0]
+    pente = 0.0
+    if left_y.size > 20 and right_y.size > 20:
+        pente = float((np.mean(left_y) - np.mean(right_y)) / max(zone.shape[0], 1))
+
+    tail_x = max(1, int(zone.shape[1] * 0.85))
+    tv = float(np.sum(mask_vert[:, tail_x:]))
+    tr = float(np.sum(mask_rouge[:, tail_x:]))
+    impulsion = (tv - tr) / max(tv + tr, 1.0)
+
+    score = (ratio_vert - 0.5) * 2.2 + pente * 3.0 + impulsion * 1.4
+    if score >= 0.22:
+        biais, label = 1, "HAUSSE (XTB)"
+    elif score <= -0.22:
+        biais, label = -1, "BAISSE (XTB)"
+    else:
+        biais, label = 0, "NEUTRE (XTB)"
+
+    conf = int(np.clip(50 + abs(score) * 32, 50, 92))
+    prochaine = "HAUSSE probable" if biais == 1 else ("BAISSE probable" if biais == -1 else "Range / hésitation")
+    return {
+        "biais": biais,
+        "label": label,
+        "conf": conf,
+        "ratio_vert": round(ratio_vert * 100.0, 1),
+        "pente": round(pente, 3),
+        "prochaine_bougie": prochaine,
+    }
+
+
+def _clamp_y(y: int, h: int, margin_top: int, margin_bot: int = 24) -> int:
+    return max(margin_top, min(h - margin_bot, int(y)))
+
+
+def annoter_capture_xtb(img: Image.Image, biais: int, plan_visuel: dict | None = None, xtb_vis: dict | None = None) -> Image.Image:
+    canvas = img.copy().convert("RGBA")
+    w, h = canvas.size
+    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(overlay)
+    verdict_short = plan_visuel.get("verdict_short", "ATTENDRE") if plan_visuel else ("ACHETER" if biais == 1 else ("VENDRE" if biais == -1 else "ATTENDRE"))
+    verdict_fr = plan_visuel.get("verdict_fr", verdict_short) if plan_visuel else verdict_short
+    col_main = (16, 185, 129, 240) if verdict_short in ("ACHETER", "GAGNÉ") else ((239, 68, 68, 240) if verdict_short in ("VENDRE", "PERDU") else (245, 158, 11, 240))
+    box_h = max(68, min(104, int(h * 0.14)))
+    x_start, x_right = max(12, int(w * 0.50)), min(w - 14, int(w * 0.94))
+    y_zone_top, y_zone_bot = _clamp_y(int(h * 0.16), h, box_h + 14), _clamp_y(int(h * 0.88), h, box_h + 74, margin_bot=14)
+    draw.rectangle([x_start, y_zone_top, x_right, y_zone_bot], fill=(col_main[0], col_main[1], col_main[2], 40), outline=col_main, width=2)
+    font = ImageFont.load_default()
+    draw.rectangle([10, 8, w - 10, 8 + box_h], fill=(11, 15, 23, 235), outline=col_main, width=2)
+    draw.text((20, 18), f"VERDICT : {verdict_fr}"[:118], fill=(241, 245, 249, 255), font=font)
+    if plan_visuel:
+        draw.text((20, 38), f"Entrée {formater_prix(plan_visuel['entree'])} | SL {formater_prix(plan_visuel['stop'])} | TP1 {formater_prix(plan_visuel['tp1'])}"[:118], fill=(148, 163, 184, 255), font=font)
+    if xtb_vis:
+        draw.text((20, 58), f"XTB lu : {xtb_vis['label']} ({xtb_vis['conf']}%) -> Prochaine bougie : {xtb_vis['prochaine_bougie']}"[:118], fill=(250, 204, 21, 255), font=font)
+    return Image.alpha_composite(canvas, overlay).convert("RGB")
+
+
+def analyser_capture_locale(fichier_img, plan_visuel: dict | None = None, prix_ref: float = 0.0) -> dict | None:
+    if fichier_img is None:
+        return None
+    nom_fich = getattr(fichier_img, "name", "")
+    try:
+        fichier_img.seek(0)
+        raw = fichier_img.read()
+        empreinte = hashlib.sha256(raw).hexdigest()[:16]
+        fichier_img.seek(0)
+        img = Image.open(fichier_img).convert("RGB")
+        ut_detectee = detecter_ut_depuis_texte("", nom_fich)
+        xtb_vis = analyser_capture_xtb_visuelle(img)
+        biais = int(xtb_vis["biais"])
+        return {
+            "empreinte": empreinte,
+            "nom": nom_fich,
+            "biais": biais,
+            "ut_detectee": ut_detectee,
+            "xtb_vis": xtb_vis,
+            "image_annotee": annoter_capture_xtb(img, biais, plan_visuel, xtb_vis=xtb_vis),
+        }
+    except Exception:
+        return None
 
 
 def analyser_fusion_bougies(df: pd.DataFrame) -> dict:
@@ -303,11 +397,11 @@ def analyser_nouvelles_figures_et_courbe(df: pd.DataFrame) -> dict:
     pws = "PWS Buy Sweep" if pdl_sweep != "Neutre" else ("PWS Sell Sweep" if float(highs.iloc[-3:].max()) > pwh and float(closes.iloc[-1]) < pwh else "Neutre")
     wolfe = "Wolfe Wave 5 Reversal" if (len(df) >= 15 and float(closes.iloc[-1]) > float(closes.iloc[-5]) and float(closes.iloc[-5]) < float(closes.iloc[-12])) else "Neutre"
     corps = (closes - df["Open"].astype(float)).abs()
-    meche_bas = (np.minimum(closes, df["Open"].astype(float)) - lows)
+    meche_bas = np.minimum(closes, df["Open"].astype(float)) - lows
     rej_active = bool(meche_bas.iloc[-1] > corps.iloc[-1] * 1.8)
     rej_txt = "Rejection Block Bull" if rej_active else "Neutre"
     sens = 1 if (pdl_sweep != "Neutre" or wolfe != "Neutre" or rej_active or float(ma20.iloc[-1]) >= float(ma60.iloc[-1])) else (-1 if "Sell" in pws else 0)
-    courbe = (0.55 * closes + 0.25 * ma20 + 0.20 * ma60)
+    courbe = 0.55 * closes + 0.25 * ma20 + 0.20 * ma60
     return {
         "sens": sens,
         "pdl_sweep": pdl_sweep,
@@ -346,17 +440,9 @@ def calculer_volume_profile_veille(df_30: pd.DataFrame) -> dict:
     prix = float(df_30["Close"].iloc[-1])
     rejet_sens = 1 if prix <= val else (-1 if prix >= vah else 0)
     return {
-        "valide": True,
-        "date_veille": str(date_ref),
-        "poc": poc,
-        "vah": vah,
-        "val": val,
-        "high_j1": high_j1,
-        "low_j1": low_j1,
-        "moy_veille": {"mid_j1": 0.5 * (high_j1 + low_j1)},
-        "bins_prix": centers,
-        "bins_vol": bins_vol,
-        "rejet_sens": rejet_sens,
+        "valide": True, "date_veille": str(date_ref), "poc": poc, "vah": vah, "val": val,
+        "high_j1": high_j1, "low_j1": low_j1, "moy_veille": {"mid_j1": 0.5 * (high_j1 + low_j1)},
+        "bins_prix": centers, "bins_vol": bins_vol, "rejet_sens": rejet_sens,
         "position_va": "Sous VAL" if prix < val else ("Au-dessus VAH" if prix > vah else "Dans VA"),
         "niveau_rejet": "Rejet VAL" if rejet_sens == 1 else ("Rejet VAH" if rejet_sens == -1 else "Neutre"),
         "resume": f"POC {formater_prix(poc)}",
@@ -371,15 +457,7 @@ def calculer_frvp_structure(df: pd.DataFrame, hausse: bool) -> dict:
     poc_s = float(fen["Close"].median())
     prix = float(fen["Close"].iloc[-1])
     rejet = abs(prix - poc_s) <= max((sw_h - sw_l) * 0.08, 1e-6)
-    return {
-        "valide": True,
-        "poc_structure": poc_s,
-        "swing_low": sw_l,
-        "swing_high": sw_h,
-        "rejet_poc": rejet,
-        "etat_retracement": "Sur POC" if rejet else "En route",
-        "resume": f"POC {formater_prix(poc_s)}",
-    }
+    return {"valide": True, "poc_structure": poc_s, "swing_low": sw_l, "swing_high": sw_h, "rejet_poc": rejet, "etat_retracement": "Sur POC" if rejet else "En route", "resume": f"POC {formater_prix(poc_s)}"}
 
 
 def calculer_sneaky_pivot_m15(symbole: str, df_15: pd.DataFrame, df_30: pd.DataFrame, mode_veille_btc: str = "00:00 UTC") -> dict:
@@ -391,23 +469,7 @@ def calculer_sneaky_pivot_m15(symbole: str, df_15: pd.DataFrame, df_30: pd.DataF
     next_h, next_l = kal_h + amp * 0.25, kal_l - amp * 0.25
     prix = float(fen["Close"].iloc[-1])
     zone = "VENDRE" if prix >= kal_h else ("ACHETER" if prix <= kal_l else "NEUTRE")
-    return {
-        "valide": True,
-        "date_ref": str(fen.index[-1].date()),
-        "kal_high": kal_h,
-        "kal_low": kal_l,
-        "next_high": next_h,
-        "next_low": next_l,
-        "zone": zone,
-        "action": f"{zone} M15",
-        "entree": prix,
-        "stop": kal_l if zone == "ACHETER" else kal_h,
-        "tp": next_h if zone == "ACHETER" else next_l,
-        "filtre_15m_ok": True,
-        "minutes_ouverture": 15,
-        "bougie_sournoise": "OK",
-        "resume": f"{zone} ({formater_prix(prix)})",
-    }
+    return {"valide": True, "date_ref": str(fen.index[-1].date()), "kal_high": kal_h, "kal_low": kal_l, "next_high": next_h, "next_low": next_l, "zone": zone, "action": f"{zone} M15", "entree": prix, "stop": kal_l if zone == "ACHETER" else kal_h, "tp": next_h if zone == "ACHETER" else next_l, "filtre_15m_ok": True, "minutes_ouverture": 15, "bougie_sournoise": "OK", "resume": f"{zone} ({formater_prix(prix)})"}
 
 
 def profil_schema_normalise(nom_figure: str) -> np.ndarray:
@@ -594,10 +656,6 @@ def normaliser_plan_avec_video_et_veille(
     return entree_n, stop_n, entree_n - (entree_n - tp3_n) * 0.40, entree_n - (entree_n - tp3_n) * 0.72, tp3_n, tp3_n, ("Vidéo Fusion/FRVP OK" if valide_video else "Stop serré auto.")
 
 
-def _clamp_y(y: int, h: int, margin_top: int, margin_bot: int = 24) -> int:
-    return max(margin_top, min(h - margin_bot, int(y)))
-
-
 def trancher_verdict_unique(cible: dict, spread_val: float = 0.0, mode_actif: bool = False) -> dict:
     est_hausse = bool(cible["est_hausse"])
     sens_txt = "ACHETER" if est_hausse else "VENDRE"
@@ -613,46 +671,6 @@ def trancher_verdict_unique(cible: dict, spread_val: float = 0.0, mode_actif: bo
     if cible.get("signal_confirme") and timing_ok and spread_ok and (aligne_1d or cible.get("liq", {}).get("retournement_rapide")):
         return {"verdict": sens_txt, "short": sens_txt, "couleur": "#10b981" if est_hausse else "#ef4444", "symbole_pt": "triangle-up" if est_hausse else "triangle-down", "raison": "Mode actif : setup validé" if mode_actif else "Sens, timing et structure alignés"}
     return {"verdict": "ATTENDRE", "short": "ATTENDRE", "couleur": "#f59e0b", "symbole_pt": "diamond", "raison": "En attente de confirmation"}
-
-
-def annoter_capture_xtb(img: Image.Image, biais: int, plan_visuel: dict | None = None) -> Image.Image:
-    canvas = img.copy().convert("RGBA")
-    w, h = canvas.size
-    overlay = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    draw = ImageDraw.Draw(overlay)
-    verdict_short = plan_visuel.get("verdict_short", "ATTENDRE") if plan_visuel else ("ACHETER" if biais == 1 else ("VENDRE" if biais == -1 else "ATTENDRE"))
-    verdict_fr = plan_visuel.get("verdict_fr", verdict_short) if plan_visuel else verdict_short
-    col_main = (16, 185, 129, 240) if verdict_short in ("ACHETER", "GAGNÉ") else ((239, 68, 68, 240) if verdict_short in ("VENDRE", "PERDU") else (245, 158, 11, 240))
-    box_h = max(56, min(88, int(h * 0.12)))
-    x_start, x_right = max(12, int(w * 0.50)), min(w - 14, int(w * 0.94))
-    y_zone_top, y_zone_bot = _clamp_y(int(h * 0.16), h, box_h + 14), _clamp_y(int(h * 0.88), h, box_h + 74, margin_bot=14)
-    draw.rectangle([x_start, y_zone_top, x_right, y_zone_bot], fill=(col_main[0], col_main[1], col_main[2], 40), outline=col_main, width=2)
-    font = ImageFont.load_default()
-    draw.rectangle([10, 8, w - 10, 8 + box_h], fill=(11, 15, 23, 235), outline=col_main, width=2)
-    draw.text((20, 18), f"VERDICT : {verdict_fr}"[:118], fill=(241, 245, 249, 255), font=font)
-    if plan_visuel:
-        draw.text((20, 40), f"Entrée {formater_prix(plan_visuel['entree'])} | SL {formater_prix(plan_visuel['stop'])} | TP1 {formater_prix(plan_visuel['tp1'])}"[:118], fill=(148, 163, 184, 255), font=font)
-    return Image.alpha_composite(canvas, overlay).convert("RGB")
-
-
-def analyser_capture_locale(fichier_img, plan_visuel: dict | None = None, prix_ref: float = 0.0) -> dict | None:
-    if fichier_img is None:
-        return None
-    nom_fich = getattr(fichier_img, "name", "")
-    try:
-        fichier_img.seek(0)
-        raw = fichier_img.read()
-        empreinte = hashlib.sha256(raw).hexdigest()[:16]
-        fichier_img.seek(0)
-        img = Image.open(fichier_img).convert("RGB")
-        texte_ocr = extraire_texte_ocr(img)
-        ut_detectee = detecter_ut_depuis_texte(texte_ocr, nom_fich)
-        prix_ocr_list = extraire_prix_candidats_ocr(texte_ocr, prix_ref)
-        v_short = plan_visuel.get("verdict_short", "ATTENDRE") if plan_visuel else "ATTENDRE"
-        biais = 1 if v_short in ("ACHETER", "GAGNÉ") else (-1 if v_short in ("VENDRE", "PERDU") else 0)
-        return {"empreinte": empreinte, "nom": nom_fich, "biais": biais, "ut_detectee": ut_detectee, "prix_ocr": prix_ocr_list[0] if prix_ocr_list else None, "image_annotee": annoter_capture_xtb(img, biais, plan_visuel)}
-    except Exception:
-        return None
 
 
 def obtenir_ajustement_auto(cle_mem: str) -> dict:
@@ -841,6 +859,12 @@ def mettre_a_jour_trade_virtuel(cle_plan, cle_mem, symbole, horizon_txt, est_hau
     return {**tv, **aj}
 
 
+def _signature_xtb(symbole: str, prix_xtb: float) -> str:
+    cap = st.session_state.derniere_analyse_xtb.get(symbole) or {}
+    fp = cap.get("empreinte", "")
+    return f"{symbole}|{round(float(prix_xtb), 4)}|{fp}"
+
+
 def _appliquer_calage_auto(symbole: str, prix_saisi: float, prix_yahoo: float) -> None:
     if prix_saisi <= 0.0 or prix_yahoo <= 0.0:
         return
@@ -851,6 +875,13 @@ def _appliquer_calage_auto(symbole: str, prix_saisi: float, prix_yahoo: float) -
     sauvegarder_memoire_disque()
 
 
+def _appliquer_calage_auto_et_graph(symbole: str, prix_saisi: float, prix_yahoo: float) -> None:
+    if prix_saisi <= 0.0 or prix_yahoo <= 0.0:
+        return
+    _appliquer_calage_auto(symbole, prix_saisi, prix_yahoo)
+    st.session_state[f"_sig_graph_{symbole}"] = _signature_xtb(symbole, prix_saisi)
+
+
 def estimer_prochaine_bougie_et_auto_corriger(cible: dict) -> dict:
     df = cible["df"]
     nouv = cible.get("nouvelles_figures", {})
@@ -858,6 +889,7 @@ def estimer_prochaine_bougie_et_auto_corriger(cible: dict) -> dict:
     smc = cible.get("smc_video", {})
     fig = cible.get("liq", {}).get("figure_match", {})
     audit = cible.get("audit_g1", {})
+    xtb_vis = cible.get("xtb_vis") or {}
 
     prix = float(cible["prix"])
     atr_s = AverageTrueRange(high=df["High"], low=df["Low"], close=df["Close"], window=min(14, len(df))).average_true_range()
@@ -865,6 +897,9 @@ def estimer_prochaine_bougie_et_auto_corriger(cible: dict) -> dict:
 
     score = 0.0
     actifs = []
+    if xtb_vis.get("biais") in (1, -1):
+        score += 1.8 * float(xtb_vis["biais"])
+        actifs.append(f"Capture XTB {xtb_vis.get('label', '')}")
     if nouv.get("pdl_sweep") != "Neutre":
         score += 1.5
         actifs.append(nouv["pdl_sweep"])
@@ -887,7 +922,7 @@ def estimer_prochaine_bougie_et_auto_corriger(cible: dict) -> dict:
         score += 1.0 * fig["sens"]
         actifs.append(fig["nom"])
 
-    prob_up = float(np.clip(50.0 + score * 8.0, 15.0, 85.0))
+    prob_up = float(np.clip(50.0 + score * 8.0, 15.0, 88.0))
     sens_proj = 1 if prob_up >= 52.0 else (-1 if prob_up <= 48.0 else 0)
 
     corps_proj = atr * (0.45 + min(0.45, abs(score) * 0.08))
@@ -1035,13 +1070,15 @@ def construire_decision_simple(cible: dict) -> dict:
         couleur_box = "#f59e0b"
     nouv = cible.get("nouvelles_figures", {})
     nouv_sens = "HAUSSE" if nouv.get("sens") == 1 else ("BAISSE" if nouv.get("sens") == -1 else "NEUTRE")
+    xtb_vis = cible.get("xtb_vis") or {}
+    xtb_txt = f" • Capture XTB : <b>{xtb_vis.get('prochaine_bougie')}</b>" if xtb_vis.get("prochaine_bougie") else ""
     return {
         "html": (
             f'<div style="background:#0f172a;border:2px solid {couleur_box};border-radius:12px;padding:12px 14px;margin:8px 0 12px 0;">'
             f'<div style="font-size:1rem;line-height:1.45;">🎯 {phrase}</div>'
             f'<div style="font-size:0.84rem;color:#94a3b8;margin-top:6px;">'
             f'Fusion : <b>{fus.get("resume", "Neutre")}</b> • FRVP : <b>{frvp.get("etat_retracement", "N/A")}</b> • '
-            f'Courbe nouvelles règles : <b>{nouv_sens}</b> ({nouv.get("prochaine_direction", "NEUTRE")}) • '
+            f'Courbe nouvelles règles : <b>{nouv_sens}</b> ({nouv.get("prochaine_direction", "NEUTRE")}){xtb_txt} • '
             f'Confluence : <b>{criteres_ok}/5</b> ({", ".join(details) if details else "base"}) • '
             f'Ratio TP1 : <b>1:{rr_tp1:.2f}</b> • Gain : <b>+{cible["gain_eur"]:.2f} €</b> / Perte max : <b>-{cible["risque_eur"]:.2f} €</b></div></div>'
         ),
@@ -1082,7 +1119,7 @@ afficher_courbe_nouvelles_regles = st.sidebar.checkbox("Courbe comparative nouve
 mode_veille_btc = st.sidebar.selectbox("Veille BTC (3e graphique)", ["00:00 UTC", "24h glissantes"], 0)
 auto_affinage_actif = st.sidebar.checkbox("Auto-affinage SL & entrée (audit)", value=True)
 
-captures_xtb = st.sidebar.file_uploader("Captures XTB (repère visuel / OCR)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="captures_graph_xtb")
+captures_xtb = st.sidebar.file_uploader("Captures XTB (direct / bougies)", type=["png", "jpg", "jpeg", "webp"], accept_multiple_files=True, key="captures_graph_xtb")
 auto_ut_photo = st.sidebar.checkbox("Détecter l'UT de la capture (M5/H1/1D)", value=True)
 
 df_rapide_apercu = charger_donnees(actif_cible, cfg_rapide["periode"], cfg_rapide["intervalle"], min_lignes=1, utiliser_tick_yf=True)
@@ -1090,14 +1127,24 @@ prix_brut_yahoo = float(df_rapide_apercu["Close"].iloc[-1]) if verifier_df_valid
 analyses_captures = [c for f_img in (captures_xtb or []) if (c := analyser_capture_locale(f_img, None, prix_ref=prix_brut_yahoo))]
 capture_active = next((c for c in analyses_captures if auto_ut_photo and c["ut_detectee"] == cfg["intervalle"]), analyses_captures[-1] if analyses_captures else None)
 
+if capture_active and capture_active.get("xtb_vis"):
+    prev_fp = st.session_state.derniere_analyse_xtb.get(actif_cible, {}).get("empreinte")
+    st.session_state.derniere_analyse_xtb[actif_cible] = capture_active
+    if prev_fp != capture_active["empreinte"]:
+        st.session_state.dernier_calcul_actif.pop(actif_cible, None)
+        st.session_state.pop(f"_sig_graph_{actif_cible}", None)
+elif not captures_xtb:
+    st.session_state.derniere_analyse_xtb.pop(actif_cible, None)
+
 cle_input_prix, cle_last_saisi = f"prix_direct_{actif_cible}", f"_last_prix_saisi_{actif_cible}"
 cal_courant = st.session_state.alignement_direct.get(actif_cible)
 prix_attendu = float(prix_brut_yahoo + float(cal_courant.get("offset", 0.0))) if (cal_courant and prix_brut_yahoo > 0.0) else float(prix_brut_yahoo)
 st.session_state.setdefault(cle_input_prix, prix_attendu)
-prix_direct_saisi = st.sidebar.number_input(f"Prix réel ({actif_cible})", min_value=0.0, step=0.5, format="%.4f" if prix_brut_yahoo < 100 else "%.2f", key=cle_input_prix)
+prix_direct_saisi = st.sidebar.number_input(f"Prix réel XTB ({actif_cible})", min_value=0.0, step=0.5, format="%.4f" if prix_brut_yahoo < 100 else "%.2f", key=cle_input_prix)
 if prix_direct_saisi > 0.0 and prix_brut_yahoo > 0.0 and abs(float(prix_direct_saisi) - prix_attendu) > max(0.01, abs(prix_attendu) * 1e-5) and float(prix_direct_saisi) != st.session_state.get(cle_last_saisi):
     st.session_state[cle_last_saisi] = float(prix_direct_saisi)
-    _appliquer_calage_auto(actif_cible, float(prix_direct_saisi), prix_brut_yahoo)
+    _appliquer_calage_auto_et_graph(actif_cible, float(prix_direct_saisi), prix_brut_yahoo)
+    st.rerun()
 
 spread_points = st.sidebar.number_input("Écart estimé", min_value=0.0, value=141.5 if categorie_actif(actif_cible) == "crypto" else 0.5, key=f"spread_{actif_cible}")
 afficher_zones_smc = st.sidebar.checkbox("Afficher zones SMC / Fib", value=True)
@@ -1109,9 +1156,15 @@ bloquer_si_ferme = st.sidebar.checkbox("Alerter si marché fermé", value=True)
 simuler_3_3 = st.sidebar.checkbox("Test 3/3 bougies (simulation)", value=False)
 reservoir = st.sidebar.number_input("Fonds (€)", min_value=1.0, value=48.36, step=1.0)
 risque_pct = st.sidebar.slider("Risque (%)", 0.5, 10.0, 1.5, 0.5)
-vitesse_sec = st.sidebar.selectbox("Vitesse direct (sec)", [15.0, 30.0, 60.0, 0.0], format_func=lambda x: "Pause" if x == 0.0 else f"{x:g}s", index=3)
+vitesse_sec = st.sidebar.selectbox(
+    "Vitesse direct (sec)",
+    [2.0, 5.0, 15.0, 30.0, 0.0],
+    format_func=lambda x: "Pause" if x == 0.0 else f"{x:g}s",
+    index=0,
+)
 if st.sidebar.button("🔄 Rafraîchir maintenant"):
     st.session_state.nonce_fetch += 1
+    st.session_state.pop(f"_sig_graph_{actif_cible}", None)
     st.rerun()
 if st.sidebar.button("🔍 Figer graphique"):
     st.session_state.zoom_pause_active = not st.session_state.zoom_pause_active
@@ -1174,8 +1227,14 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     vp_veille = calculer_volume_profile_veille(df_30)
     sneaky_info = calculer_sneaky_pivot_m15(symbole, df_15, df_30, mode_veille_btc=mode_veille_btc)
 
+    cap_info = st.session_state.derniere_analyse_xtb.get(symbole) or {}
+    xtb_vis = cap_info.get("xtb_vis") or {}
+    biais_xtb = int(xtb_vis.get("biais", 0))
+
     hausse_b = bool(liq["sens_brut"])
-    if fusion_info["valide"] and fusion_info["sens"] != 0 and liq["biais_structure"] is None:
+    if biais_xtb in (1, -1):
+        hausse_b = biais_xtb == 1
+    elif fusion_info["valide"] and fusion_info["sens"] != 0 and liq["biais_structure"] is None:
         hausse_b = fusion_info["sens"] == 1
     elif liq["biais_structure"] is not None:
         hausse_b = bool(liq["biais_structure"])
@@ -1195,7 +1254,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
 
     biais_j = journee_info["biais_jour"]
     aligne_journee = True if biais_j is None else (bool(biais_j) == bool(hausse_b))
-    if mode_journee.startswith("Option A") and biais_j is not None and not aligne_journee and not liq["retournement_rapide"] and not trois_validees:
+    if mode_journee.startswith("Option A") and biais_j is not None and not aligne_journee and not liq["retournement_rapide"] and not trois_validees and biais_xtb == 0:
         hausse_b, aligne_journee = bool(biais_j), True
 
     cle_mem, cle_plan = f"{symbole}|{cfg['intervalle']}", f"{symbole}|{cfg['intervalle']}|yahoo"
@@ -1204,8 +1263,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     audit_g1 = auditer_bougies_graphique(df_g, cfg["mult_stop"], est_hausse_ref=hausse_b)
     audit_g2 = auditer_bougies_graphique(df_30, cfg["mult_stop"], est_hausse_ref=hausse_b)
 
-    dist_s = max(atr_g * max(0.35, cfg["mult_stop"] + float(aj["mult_stop_bonus"])), prix_v * 0.0018)
-    dist_s = min(dist_s, prix_v * 0.0075)
+    dist_s = min(max(atr_g * max(0.35, cfg["mult_stop"] + float(aj["mult_stop_bonus"])), prix_v * 0.0018), prix_v * 0.0075)
     if frvp_struct["valide"] and frvp_struct["poc_structure"] is not None:
         poc_s = float(frvp_struct["poc_structure"])
         entree_v = poc_s if frvp_struct["rejet_poc"] else (min(prix_v, poc_s) if hausse_b else max(prix_v, poc_s))
@@ -1237,7 +1295,7 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     signal_valide_prix = (stop_v < prix_v) if hausse_b else (stop_v > prix_v)
     signal_confirme = bool(
         signal_valide_prix and (
-            trois_validees or (fusion_info["valide"] and (fusion_info["sens"] == 1) == hausse_b)
+            biais_xtb != 0 or trois_validees or (fusion_info["valide"] and (fusion_info["sens"] == 1) == hausse_b)
             or frvp_struct.get("rejet_poc") or (vp_veille["valide"] and vp_veille["rejet_sens"] == (1 if hausse_b else -1))
             or (setup_3b["valide"] and (setup_3b["sens"] == 1) == hausse_b) or (smc_video["valide"] and (smc_video["sens"] == 1) == hausse_b)
             or (fig["candidat"] != "Structure libre" and fig["sens"] == (1 if hausse_b else -1)) or liq["retournement_rapide"]
@@ -1258,8 +1316,8 @@ def calculer_actif_auto(symbole: str, spread_val: float, mode_journee: str) -> d
     res = {
         "df": df_g, "df_m30": df_30, "df_m15": df_15, "vp_veille": vp_veille, "frvp_struct": frvp_struct,
         "sneaky_info": sneaky_info, "fusion_info": fusion_info, "nouvelles_figures": nouvelles_figures,
-        "journee_info": journee_info, "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
-        "source_prix": f"Yahoo + offset {offset:+.2f}" if offset != 0.0 else "Yahoo Finance direct",
+        "xtb_vis": xtb_vis, "journee_info": journee_info, "alignement_txt": "ALIGNÉ (1j)" if aligne_journee else "CONTRE-SENS (1j)",
+        "source_prix": f"XTB calé ({offset:+.2f})" if offset != 0.0 else "Yahoo Finance direct",
         "prix": prix_v, "prix_yahoo": prix_yahoo_courant, "entree": entree_v, "sortie": sortie_v,
         "tp1": tp1_v, "tp2": tp2_v, "tp3": tp3_v, "stop": stop_v, "note_plan": note_plan,
         "qte": risque_v / risque_u, "risque_eur": risque_v, "gain_eur": risque_v * (max(0.0, abs(tp1_v - entree_v) - spread_val) / risque_u),
@@ -1323,15 +1381,17 @@ def afficher_chiffres_live() -> dict | None:
         cible["vp_veille"], cible["frvp_struct"], cible.get("sneaky_info", {}), cible.get("fusion_info", {}), cible.get("nouvelles_figures", {}),
     )
     a1, a2, aff = cible["audit_g1"], cible["audit_g2"], cible["affinage"]
+    xtb_vis = cible.get("xtb_vis") or {}
     prix_act = cible["prix"]
-    st.markdown(f"### 📊 {profil_actif(actif_cible)['nom']} ({actif_cible}) — {formater_prix(prix_act)} *({cible['source_prix']})*")
+    st.markdown(f"### 📊 {profil_actif(actif_cible)['nom']} ({actif_cible}) — {formater_prix(prix_act)} *({cible['source_prix']}) • {heure_paris_maintenant()}*")
     st.markdown(construire_decision_simple(cible)["html"], unsafe_allow_html=True)
     afficher_brief_ouverture(actif_cible)
     if not marche["ouvert"] and bloquer_si_ferme:
         st.markdown(f'<div class="box-closed">⛔ {marche["label"]}</div>', unsafe_allow_html=True)
     else:
         st.markdown(f'<div class="box-open">🟢 <b>{marche["label"]}</b></div>', unsafe_allow_html=True)
-    st.markdown(f'<div class="{"box-timing-go" if cible["timing_info"]["bon_moment"] else "box-timing-wait"}">⏱️ <b>Timing :</b> {cible["timing_info"]["verdict_timing"]} | 🕯️ <b>Fusion :</b> {fus.get("resume", "Neutre")} | 🧲 <b>FRVP :</b> {frvp["resume"]} | 🎯 <b>Sneaky M15 :</b> {sp_info.get("resume", "N/A") if sp_info.get("valide") else "N/A"} | 🧪 <b>Essais ({bt["essais"]}) :</b> TP1 {bt["tp1_pct"]}% / Stop {bt["stop_pct"]}%</div>', unsafe_allow_html=True)
+    xtb_line = f" | 📸 <b>XTB :</b> {xtb_vis.get('label')} ({xtb_vis.get('conf')}%) → {xtb_vis.get('prochaine_bougie')}" if xtb_vis.get("label") else ""
+    st.markdown(f'<div class="{"box-timing-go" if cible["timing_info"]["bon_moment"] else "box-timing-wait"}">⏱️ <b>Timing :</b> {cible["timing_info"]["verdict_timing"]} | 🕯️ <b>Fusion :</b> {fus.get("resume", "Neutre")} | 🧲 <b>FRVP :</b> {frvp["resume"]} | 🎯 <b>Sneaky M15 :</b> {sp_info.get("resume", "N/A") if sp_info.get("valide") else "N/A"} | 🧪 <b>Essais ({bt["essais"]}) :</b> TP1 {bt["tp1_pct"]}% / Stop {bt["stop_pct"]}%{xtb_line}</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="box-dual">🗓️ <b>1j :</b> {cible["journee_info"]["sens_txt"]} | ⏱️ <b>{horizon_choix} :</b> {cible["alignement_txt"]} | 📦 <b>VP réf. :</b> {vp["resume"]} ({vp["niveau_rejet"]}) | 🤖 <b>Bilan :</b> {sv["wins"]}G / {sv["losses"]}P ({sv["statut"]})</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="box-dual">🆕 <b>Courbe nouvelles règles :</b> {nouv.get("resume", "Neutre")} | <b>RR Sweep :</b> {"OK" if nouv.get("rr_sweep_ok", True) else "<1:1.5"}</div>', unsafe_allow_html=True)
     st.markdown(f'<div class="box-dual">🔎 <b>Audit G1 ({cfg["intervalle"]}) :</b> {a1["taux_reussite"]}% ({a1["gagnes"]}G/{a1["perdus"]}P, SL court {a1["stop_trop_court"]}, entrée KO {a1["mauvaise_entree"]}) | <b>Audit G2 (M30) :</b> {a2["taux_reussite"]}% ({a2["gagnes"]}G/{a2["perdus"]}P, SL court {a2["stop_trop_court"]}, entrée KO {a2["mauvaise_entree"]}) | <b>Figure M30 :</b> {cible["badge_fig_m30"]} | ⚙️ <b>Affinage :</b> {aff["resume"]}</div>', unsafe_allow_html=True)
@@ -1351,13 +1411,18 @@ def afficher_chiffres_live() -> dict | None:
 def afficher_captures_annotees(cible: dict | None) -> None:
     if not captures_xtb or cible is None:
         return
-    v_info, fig = cible["verdict_info"], cible["liq"]["figure_match"]
+    v_info = cible["verdict_info"]
     plan_vis = {"prix": cible["prix"], "verdict_fr": v_info["verdict"], "verdict_short": v_info["short"], "entree": cible["entree"], "stop": cible["stop"], "tp1": cible["tp1"]}
-    st.markdown("### 🖼️ Captures XTB annotées")
+    st.markdown("### 🖼️ Captures XTB annotées (lecture directe)")
     for f_img in captures_xtb:
         info = analyser_capture_locale(f_img, plan_vis, prix_ref=cible["prix"])
         if info and info.get("image_annotee") is not None:
-            st.image(info["image_annotee"], use_container_width=True, caption=f"{info['nom']} — {v_info['verdict']} | {fig['texte']}")
+            xv = info.get("xtb_vis") or {}
+            st.image(
+                info["image_annotee"],
+                use_container_width=True,
+                caption=f"{info['nom']} — {xv.get('label', 'N/A')} ({xv.get('conf', 50)}%) • Prochaine bougie : {xv.get('prochaine_bougie', 'N/A')} | Verdict : {v_info['verdict']}",
+            )
 
 
 def afficher_legende_pie(avec_vp: bool = False) -> None:
@@ -1501,7 +1566,7 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
 def afficher_graphique_sneaky_pivot(cible: dict) -> None:
     if not afficher_graph_sneaky or categorie_actif(actif_cible) not in ("or", "crypto"):
         return
-    df_15, sp, fus = cible.get("df_m15"), cible.get("sneaky_info", {}), cible.get("fusion_info", {})
+    df_15, sp = cible.get("df_m15"), cible.get("sneaky_info", {})
     if df_15 is None or df_15.empty or not sp.get("valide"):
         return
     df_s = df_15.tail(min(len(df_15), 80))
@@ -1509,37 +1574,17 @@ def afficher_graphique_sneaky_pivot(cible: dict) -> None:
     next_h, next_l = float(sp["next_high"]), float(sp["next_low"])
     zone, action = sp["zone"], sp["action"]
     st.markdown(f"### 🎯 Graphique 3 — Sneaky Pivot M15 ({profil_actif(actif_cible)['nom']}) • **{action}** • *{zone}* • réf. `{sp['date_ref']}`")
-    st.markdown(
-        f'<div class="box-chart-hdr"><b>Décision vidéo :</b> {action} | <b>Zone :</b> {zone} | <b>Fusion :</b> {fus.get("resume", "Neutre")} | '
-        f'<b>Filtre 15 min :</b> {"OK" if sp["filtre_15m_ok"] else "ATTENTE"} ({sp["minutes_ouverture"]} min) | <b>3 bougies :</b> {sp["bougie_sournoise"]}'
-        '<div class="chips">'
-        f'<div class="chip">⬜ <b>Haut réf. (blanc) :</b> {formater_prix(kal_h)}</div><div class="chip">⬜ <b>Bas réf. (blanc) :</b> {formater_prix(kal_l)}</div>'
-        f'<div class="chip">🟪 <b>Next High (violet) :</b> {formater_prix(next_h)}</div><div class="chip">🟪 <b>Next Low (violet) :</b> {formater_prix(next_l)}</div>'
-        f'<div class="chip">🎯 <b>Entrée :</b> {formater_prix(sp["entree"])}</div><div class="chip">🛑 <b>SL :</b> {formater_prix(sp["stop"]) if sp["stop"] is not None else "N/A"}</div>'
-        f'<div class="chip">🏁 <b>TP :</b> {formater_prix(sp["tp"]) if sp["tp"] is not None else "N/A"}</div></div></div>',
-        unsafe_allow_html=True,
-    )
     fig_sp = go.Figure()
     fig_sp.add_trace(go.Candlestick(x=df_s.index, open=df_s["Open"], high=df_s["High"], low=df_s["Low"], close=df_s["Close"], name="M15", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")))
     x0, x1 = df_s.index[0], df_s.index[-1]
     fig_sp.add_shape(type="rect", x0=x0, x1=x1, y0=kal_h, y1=max(next_h, kal_h * 1.003), fillcolor="rgba(239, 68, 68, 0.12)", line=dict(width=0))
     fig_sp.add_shape(type="rect", x0=x0, x1=x1, y0=min(next_l, kal_l * 0.997), y1=kal_l, fillcolor="rgba(16, 185, 129, 0.12)", line=dict(width=0))
-    fig_sp.add_shape(type="rect", x0=x0, x1=x1, y0=kal_l, y1=kal_h, fillcolor="rgba(148, 163, 184, 0.05)", line=dict(width=0))
     ajouter_niveau_droit(fig_sp, next_h, "NEXT HIGH", "#a855f7", dash="solid", width=1.8)
     ajouter_niveau_droit(fig_sp, kal_h, "HAUT RÉF.", "#f8fafc", dash="solid", width=1.8)
     ajouter_niveau_droit(fig_sp, kal_l, "BAS RÉF.", "#f8fafc", dash="solid", width=1.8)
     ajouter_niveau_droit(fig_sp, next_l, "NEXT LOW", "#a855f7", dash="solid", width=1.8)
-    if fus.get("valide") and fus.get("x_fusion") is not None and _est_nombre_fini(fus.get("fusion_high")) and _est_nombre_fini(fus.get("fusion_low")):
-        est_baisse_f = fus["sens"] == -1
-        fig_sp.add_annotation(x=x1, y=float(fus["fusion_high"]) if est_baisse_f else float(fus["fusion_low"]), text="▼ Fusion SS" if est_baisse_f else "▲ Fusion Hammer", showarrow=True, arrowhead=2, ax=-30, ay=-26 if est_baisse_f else 26, font=dict(size=9, color="#fca5a5" if est_baisse_f else "#6ee7b7"), bgcolor="rgba(15,23,42,0.9)", bordercolor="#ef4444" if est_baisse_f else "#10b981")
-    fig_sp.add_annotation(x=x1, y=max(next_h, kal_h), text="VENDRE UNIQUEMENT", showarrow=False, xanchor="right", yanchor="bottom", font=dict(size=9, color="#fca5a5"))
-    fig_sp.add_annotation(x=x1, y=0.5 * (kal_h + kal_l), text="NE RIEN FAIRE", showarrow=False, xanchor="right", yanchor="middle", font=dict(size=9, color="#cbd5e1"))
-    fig_sp.add_annotation(x=x1, y=min(next_l, kal_l), text="ACHETER UNIQUEMENT", showarrow=False, xanchor="right", yanchor="top", font=dict(size=9, color="#6ee7b7"))
     fig_sp.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", autosize=True, height=740, xaxis_rangeslider_visible=False, hovermode="x unified", legend=dict(orientation="h", yanchor="top", y=-0.11, xanchor="left", x=0.0, font=dict(size=8.5)), margin=dict(l=2, r=92, t=28, b=76))
-    fig_sp.update_yaxes(tickfont=dict(size=8.5))
-    fig_sp.update_xaxes(tickfont=dict(size=8.5))
     afficher_plotly_plein_ecran(fig_sp, key=f"chart_sneaky_{actif_cible}", config={"scrollZoom": True, "displayModeBar": True})
-    st.markdown('<div class="box-legende-pie"><b>Légende Sneaky Pivot (15m) :</b> <b>Blanches</b> = Haut/Bas réf. • <b>Violettes</b> = Next High/Low • <b>Rouge</b> = VENDRE • <b>Vert</b> = ACHETER • <b>Milieu</b> = NE RIEN FAIRE • <b>Fusion</b> = Shooting Star (↓) / Hammer (↑)</div>', unsafe_allow_html=True)
 
 
 def afficher_graphique_4_projection_et_audit(cible: dict) -> None:
@@ -1568,53 +1613,14 @@ def afficher_graphique_4_projection_et_audit(cible: dict) -> None:
     )
 
     fig4 = go.Figure()
-    fig4.add_trace(go.Candlestick(
-        x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"],
-        name="Vraies bougies",
-        increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"),
-        decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444"),
-    ))
+    fig4.add_trace(go.Candlestick(x=df.index, open=df["Open"], high=df["High"], low=df["Low"], close=df["Close"], name="Vraies bougies", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")))
     col_proj = "#38bdf8" if float(pc["close"]) >= float(pc["open"]) else "#fb923c"
-    fig4.add_trace(go.Candlestick(
-        x=[next_x],
-        open=[float(pc["open"])],
-        high=[float(pc["high"])],
-        low=[float(pc["low"])],
-        close=[float(pc["close"])],
-        name="Prochaine bougie (estimée)",
-        increasing=dict(line=dict(color=col_proj), fillcolor="rgba(56,189,248,0.28)"),
-        decreasing=dict(line=dict(color=col_proj), fillcolor="rgba(251,146,60,0.28)"),
-    ))
-
-    ok_pts = [m for m in cible.get("audit_g1", {}).get("marqueurs", []) if m["x"] >= df.index[0] and m["issue"] == "GAGNÉ"]
-    ko_pts = [m for m in cible.get("audit_g1", {}).get("marqueurs", []) if m["x"] >= df.index[0] and m["issue"] != "GAGNÉ"]
-    if ok_pts:
-        fig4.add_trace(go.Scatter(
-            x=[m["x"] for m in ok_pts], y=[m["y"] for m in ok_pts],
-            mode="markers+text", text=["OK"] * len(ok_pts), textposition="top center",
-            marker=dict(size=9, color="#10b981", symbol="circle"), name="Audit OK",
-        ))
-    if ko_pts:
-        fig4.add_trace(go.Scatter(
-            x=[m["x"] for m in ko_pts], y=[m["y"] for m in ko_pts],
-            mode="markers+text", text=["KO"] * len(ko_pts), textposition="bottom center",
-            marker=dict(size=9, color="#ef4444", symbol="x"), name="Audit KO",
-        ))
-
+    fig4.add_trace(go.Candlestick(x=[next_x], open=[float(pc["open"])], high=[float(pc["high"])], low=[float(pc["low"])], close=[float(pc["close"])], name="Prochaine bougie (estimée)", increasing=dict(line=dict(color=col_proj), fillcolor="rgba(56,189,248,0.28)"), decreasing=dict(line=dict(color=col_proj), fillcolor="rgba(251,146,60,0.28)")))
     ajouter_niveau_droit(fig4, est["entree_est"], "ENT EST", "#60a5fa", dash="dot")
     ajouter_niveau_droit(fig4, est["stop_est"], "SL EST", "#f87171", dash="dash")
     ajouter_niveau_droit(fig4, est["tp1_est"], "TP1 EST", "#34d399", dash="dash")
-
-    fig4.update_layout(
-        template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827",
-        autosize=True, height=690, xaxis_rangeslider_visible=False, hovermode="x unified",
-        legend=dict(orientation="h", yanchor="top", y=-0.11, xanchor="left", x=0.0, font=dict(size=8.5)),
-        margin=dict(l=2, r=92, t=28, b=76),
-    )
-    fig4.update_yaxes(tickfont=dict(size=8.5))
-    fig4.update_xaxes(tickfont=dict(size=8.5))
+    fig4.update_layout(template="plotly_dark", paper_bgcolor="#0b0f17", plot_bgcolor="#111827", autosize=True, height=690, xaxis_rangeslider_visible=False, hovermode="x unified", legend=dict(orientation="h", yanchor="top", y=-0.11, xanchor="left", x=0.0, font=dict(size=8.5)), margin=dict(l=2, r=92, t=28, b=76))
     afficher_plotly_plein_ecran(fig4, key=f"chart_4_proj_{actif_cible}_{horizon_choix}")
-    st.markdown('<div class="box-legende-pie"><b>Légende Graphique 4 :</b> Bougie bleue/orange = estimation de la prochaine bougie (à titre indicatif) • <b>OK</b> = audit validé • <b>KO</b> = faux signal / correction suggérée.</div>', unsafe_allow_html=True)
 
 
 def _executer_app() -> None:
@@ -1635,12 +1641,16 @@ def _executer_app() -> None:
 
         _cycle_arriere_plan_30m()
 
-    vitesse_safe = max(float(vitesse_sec), 10.0) if vitesse_sec > 0 else 0.0
+    vitesse_safe = max(float(vitesse_sec), 2.0) if vitesse_sec > 0 else 0.0
     auto_chiffres_actif = (vitesse_safe > 0) and (not st.session_state.zoom_pause_active)
+    prev_calc = st.session_state.dernier_calcul_actif.get(actif_cible)
+    prev_prix = float(prev_calc["prix"]) if prev_calc is not None else None
+
     if hasattr(st, "fragment") and auto_chiffres_actif:
 
         @st.fragment(run_every=vitesse_safe)
         def _fragment_chiffres() -> None:
+            st.session_state.nonce_fetch += 1
             courant = afficher_chiffres_live()
             afficher_captures_annotees(courant)
 
@@ -1649,42 +1659,26 @@ def _executer_app() -> None:
         courant = afficher_chiffres_live()
         afficher_captures_annotees(courant)
 
-    if (donnees_graph := st.session_state.dernier_calcul_actif.get(actif_cible)) is not None:
+    prix_actuel_xtb = float(st.session_state.get(f"prix_direct_{actif_cible}", 0.0))
+    sig_now = _signature_xtb(actif_cible, prix_actuel_xtb)
+    if st.session_state.get(f"_sig_graph_{actif_cible}") != sig_now:
+        st.session_state[f"_sig_graph_{actif_cible}"] = sig_now
+        sp_actif = float(st.session_state.get(f"spread_{actif_cible}", 141.5 if categorie_actif(actif_cible) == "crypto" else 0.5))
+        calc_maj = calculer_actif_auto(actif_cible, sp_actif, mode_lecture_journee)
+        if calc_maj is not None:
+            st.session_state.dernier_calcul_actif[actif_cible] = calc_maj
+
+    donnees_graph = st.session_state.dernier_calcul_actif.get(actif_cible)
+    if donnees_graph is not None:
         afficher_graphique_seul(donnees_graph)
         afficher_graphique_vp_supplementaire(donnees_graph)
         afficher_graphique_sneaky_pivot(donnees_graph)
         afficher_graphique_4_projection_et_audit(donnees_graph)
 
-    with st.expander("📐 Figures enregistrées (catalogue dédupliqué)", expanded=False):
-        st.dataframe(pd.DataFrame(CATALOGUE_FIGURES), use_container_width=True, hide_index=True)
-
-    with st.expander("🤖 Journal virtuel & mémoire disque", expanded=False):
-        if st.session_state.journal_virtuel:
-            st.dataframe(pd.DataFrame(st.session_state.journal_virtuel), use_container_width=True, hide_index=True)
-        else:
-            st.caption(f"Mémoire locale : {FICHIER_MEMOIRE.name}")
-
-    with st.expander("📖 Lexique des sigles", expanded=False):
-        st.markdown(
-            """
-            <table class="table-lexique">
-              <thead><tr><th>Sigle</th><th>Signification</th></tr></thead>
-              <tbody>
-                <tr><td><b>Previous Week Sweep</b></td><td>Balayage du haut/bas de la période précédente + réintégration (filtre R:R)</td></tr>
-                <tr><td><b>PDL Sweep Strategy</b></td><td>Sweep du Previous Day Low + reclaim + retest avec rejet haussier (cible 1:3)</td></tr>
-                <tr><td><b>Wolfe Wave Strategy</b></td><td>Biseau 1–4 + faux break 5 sous ligne 1–3 → retournement vers ligne EPA</td></tr>
-                <tr><td><b>Rejection Block Strategy</b></td><td>Zone de longue mèche basse rejetant les creux → retour et achat</td></tr>
-                <tr><td><b>MSS + FVG</b></td><td>Prise de liquidité + cassure de structure + retour dans le FVG</td></tr>
-                <tr><td><b>AMD</b></td><td>Accumulation, Manipulation (faux mouvement) et Distribution</td></tr>
-                <tr><td><b>IFVG</b></td><td>FVG cassé en clôture qui devient résistance/support au retest</td></tr>
-                <tr><td><b>Breaker Block</b></td><td>Zone de liquidité/cassure retestée en sens inverse</td></tr>
-                <tr><td><b>Golden / Death Cross</b></td><td>Croisement MA20 / MA60 (volume tolérant si absent/férié)</td></tr>
-                <tr><td><b>Courbe nouvelles règles</b></td><td>Courbe comparative sur le graphique principal pour juger la pertinence en direct</td></tr>
-              </tbody>
-            </table>
-            """,
-            unsafe_allow_html=True,
-        )
+        # Rafraîchissement auto des graphiques si le prix a bougé et que le zoom n'est pas figé
+        new_prix = float(donnees_graph["prix"])
+        if auto_chiffres_actif and prev_prix is not None and abs(new_prix - prev_prix) > max(1e-6, abs(prev_prix) * 1e-6):
+            st.rerun()
 
 
 try:
