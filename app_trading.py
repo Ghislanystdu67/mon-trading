@@ -121,8 +121,17 @@ def statut_marche_actif(symbole: str, dt: datetime) -> dict:
   return {"ouvert": True, "label": "Séance ouverte"}
 
 
+def _est_nombre_fini(val: float | int | None) -> bool:
+  if val is None:
+    return False
+  try:
+    return bool(np.isfinite(float(val)))
+  except Exception:
+    return False
+
+
 def formater_prix(val: float | int | None) -> str:
-  if val is None or not np.isfinite(float(val)):
+  if not _est_nombre_fini(val):
     return "N/A"
   v = float(val)
   return f"{v:,.4f}" if abs(v) < 100 else f"{v:,.2f}"
@@ -203,15 +212,28 @@ def charger_donnees(symbole: str, periode: str, intervalle: str, min_lignes: int
   return df
 
 
-def ajouter_niveau_droit(fig, y_val: float, texte: str, couleur: str, row: int | None = None, col: int | None = None, x_paper: float = 1.002, dash: str = "solid", width: float = 1.3) -> None:
+def ajouter_niveau_droit(
+    fig,
+    y_val: float | None,
+    texte: str,
+    couleur: str,
+    row: int | None = None,
+    col: int | None = None,
+    x_paper: float = 1.002,
+    dash: str = "solid",
+    width: float = 1.3,
+) -> None:
+  if not _est_nombre_fini(y_val):
+    return
+  y_num = float(y_val)
   kw = {"row": row, "col": col} if row is not None and col is not None else {}
-  fig.add_hline(y=y_val, line_dash=dash, line_width=width, line_color=couleur, **kw)
+  fig.add_hline(y=y_num, line_dash=dash, line_width=width, line_color=couleur, **kw)
   fig.add_annotation(
       xref="paper",
       yref=f"y{'' if row in (None, 1) else row}",
       x=x_paper,
-      y=y_val,
-      text=f"{texte} {formater_prix(y_val)}",
+      y=y_num,
+      text=f"{texte} {formater_prix(y_num)}",
       showarrow=False,
       xanchor="left",
       yanchor="middle",
@@ -1362,20 +1384,20 @@ def afficher_graphique_seul(cible: dict) -> None:
         (nouv.get("breaker_zone"), "#14b8a6", "rgba(20, 184, 166, 0.14)"),
         (nouv.get("rejection_zone"), "#34d399", "rgba(52, 211, 153, 0.14)"),
     ]:
-      if zone:
-        fig.add_shape(type="rect", x0=x0_z, x1=x1_z, y0=zone["low"], y1=zone["high"], line=dict(width=1.2, color=col), fillcolor=fill, row=1, col=1)
-    if isinstance(nouv.get("pdl_level"), (int, float)):
+      if zone and _est_nombre_fini(zone.get("low")) and _est_nombre_fini(zone.get("high")):
+        fig.add_shape(type="rect", x0=x0_z, x1=x1_z, y0=float(zone["low"]), y1=float(zone["high"]), line=dict(width=1.2, color=col), fillcolor=fill, row=1, col=1)
+    if _est_nombre_fini(nouv.get("pdl_level")):
       ajouter_niveau_droit(fig, float(nouv["pdl_level"]), "PDL", "#38bdf8", row=1, col=1, dash="dot", width=1.2)
-    if isinstance(nouv.get("epa_target"), (int, float)) and nouv.get("wolfe_wave") != "Neutre":
+    if _est_nombre_fini(nouv.get("epa_target")) and nouv.get("wolfe_wave") != "Neutre":
       ajouter_niveau_droit(fig, float(nouv["epa_target"]), "EPA", "#a78bfa", row=1, col=1, dash="dash", width=1.2)
-    if frvp.get("poc_structure") is not None:
+    if _est_nombre_fini(frvp.get("poc_structure")):
       ajouter_niveau_droit(fig, float(frvp["poc_structure"]), "POC FRVP", "#facc15", row=1, col=1, dash="dashdot", width=1.6)
     for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["tp2"], "#34d399", "TP2"), (cible["tp3"], "#10b981", "TP3")]:
-      ajouter_niveau_droit(fig, float(yv), lbl, col, row=1, col=1)
+      ajouter_niveau_droit(fig, yv, lbl, col, row=1, col=1)
   if afficher_courbe_nouvelles_regles and isinstance(nouv.get("courbe_prix"), pd.Series) and not nouv["courbe_prix"].empty:
     c_sub = nouv["courbe_prix"].reindex(df_cible.index).ffill().bfill()
     fig.add_trace(go.Scatter(x=df_cible.index, y=c_sub, name="Courbe nouvelles règles", line=dict(width=2.0, color="#f59e0b", dash="dashdot")), row=1, col=1)
-  if fus.get("valide") and fus.get("x_fusion") is not None:
+  if fus.get("valide") and fus.get("x_fusion") is not None and _est_nombre_fini(fus.get("fusion_high")) and _est_nombre_fini(fus.get("fusion_low")):
     est_baisse_f = fus["sens"] == -1
     fig.add_annotation(x=fus["x_fusion"], y=float(fus["fusion_high"]) if est_baisse_f else float(fus["fusion_low"]), text="▼ Fusion SS" if est_baisse_f else "▲ Fusion Hammer", showarrow=True, arrowhead=2, ax=0, ay=-28 if est_baisse_f else 28, font=dict(size=9, color="#fca5a5" if est_baisse_f else "#6ee7b7"), bgcolor="rgba(15,23,42,0.9)", bordercolor="#ef4444" if est_baisse_f else "#10b981", row=1, col=1)
   if afficher_schema_ref and (fig_match["valide"] or afficher_schema_sous_seuil) and fig_match["candidat"] != "Structure libre" and len(df_cible) >= 36:
@@ -1417,14 +1439,14 @@ def afficher_graphique_vp_supplementaire(cible: dict) -> None:
     if jours_v.iloc[i_d] != jours_v.iloc[i_d - 1]:
       fig_vp.add_vline(x=df_v.index[i_d], line_dash="dot", line_width=1.2, line_color="#64748b", row=1, col=1)
   for yv, col, lbl in [(vp["vah"], "#38bdf8", "VAH réf."), (vp["poc"], "#facc15", "POC réf."), (vp["val"], "#a78bfa", "VAL réf.")]:
-    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, width=1.6)
-  if frvp.get("poc_structure") is not None:
-    ajouter_niveau_droit(fig_vp, float(frvp["poc_structure"]), "POC FRVP", "#fde047", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.4)
+    ajouter_niveau_droit(fig_vp, yv, lbl, col, row=1, col=1, x_paper=1.004, width=1.6)
+  if _est_nombre_fini(frvp.get("poc_structure")):
+    ajouter_niveau_droit(fig_vp, frvp["poc_structure"], "POC FRVP", "#fde047", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.4)
   moy = vp.get("moy_veille") or {}
-  if moy.get("mid_j1") is not None:
-    ajouter_niveau_droit(fig_vp, float(moy["mid_j1"]), "MOY réf.", "#f59e0b", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.2)
+  if _est_nombre_fini(moy.get("mid_j1")):
+    ajouter_niveau_droit(fig_vp, moy["mid_j1"], "MOY réf.", "#f59e0b", row=1, col=1, x_paper=1.004, dash="dashdot", width=1.2)
   for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["sortie"], "#10b981", "SORTIE")]:
-    ajouter_niveau_droit(fig_vp, float(yv), lbl, col, row=1, col=1, x_paper=1.004, dash="dot", width=1.2)
+    ajouter_niveau_droit(fig_vp, yv, lbl, col, row=1, col=1, x_paper=1.004, dash="dot", width=1.2)
   if afficher_essais_graph and cible.get("audit_g2", {}).get("marqueurs"):
     for issue, sym, col in [("GAGNÉ", "triangle-up", "#10b981"), ("PERDU", "triangle-down", "#ef4444"), ("PERDU_SL_COURT", "x", "#f97316"), ("PERDU_ENTREE", "diamond", "#ef4444")]:
       pts = [m for m in cible["audit_g2"]["marqueurs"] if m["issue"] == issue and m["x"] >= df_v.index[0]]
@@ -1470,7 +1492,7 @@ def afficher_graphique_sneaky_pivot(cible: dict) -> None:
   ajouter_niveau_droit(fig_sp, kal_h, "HAUT RÉF.", "#f8fafc", dash="solid", width=1.8)
   ajouter_niveau_droit(fig_sp, kal_l, "BAS RÉF.", "#f8fafc", dash="solid", width=1.8)
   ajouter_niveau_droit(fig_sp, next_l, "NEXT LOW", "#a855f7", dash="solid", width=1.8)
-  if fus.get("valide") and fus.get("x_fusion") is not None:
+  if fus.get("valide") and fus.get("x_fusion") is not None and _est_nombre_fini(fus.get("fusion_high")) and _est_nombre_fini(fus.get("fusion_low")):
     est_baisse_f = fus["sens"] == -1
     fig_sp.add_annotation(x=x1, y=float(fus["fusion_high"]) if est_baisse_f else float(fus["fusion_low"]), text="▼ Fusion SS" if est_baisse_f else "▲ Fusion Hammer", showarrow=True, arrowhead=2, ax=-30, ay=-26 if est_baisse_f else 26, font=dict(size=9, color="#fca5a5" if est_baisse_f else "#6ee7b7"), bgcolor="rgba(15,23,42,0.9)", bordercolor="#ef4444" if est_baisse_f else "#10b981")
   fig_sp.add_annotation(x=x1, y=max(next_h, kal_h), text="VENDRE UNIQUEMENT", showarrow=False, xanchor="right", yanchor="bottom", font=dict(size=9, color="#fca5a5"))
@@ -1515,12 +1537,16 @@ def afficher_graphique_4_projection_et_audit(cible: dict) -> None:
       increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"),
       decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444"),
   ))
-  col_proj = "#38bdf8" if pc["close"] >= pc["open"] else "#fb923c"
+  col_proj = "#38bdf8" if float(pc["close"]) >= float(pc["open"]) else "#fb923c"
   fig4.add_trace(go.Candlestick(
-      x=[next_x], open=[pc["open"]], high=[pc["high"]], low=[pc["low"]], close=[pc["close"]],
+      x=[next_x],
+      open=[float(pc["open"])],
+      high=[float(pc["high"])],
+      low=[float(pc["low"])],
+      close=[float(pc["close"])],
       name="Prochaine bougie (estimée)",
-      increasing=dict(line=dict(color=col_proj, dash="dot"), fillcolor="rgba(56,189,248,0.28)"),
-      decreasing=dict(line=dict(color=col_proj, dash="dot"), fillcolor="rgba(251,146,60,0.28)"),
+      increasing=dict(line=dict(color=col_proj), fillcolor="rgba(56,189,248,0.28)"),
+      decreasing=dict(line=dict(color=col_proj), fillcolor="rgba(251,146,60,0.28)"),
   ))
 
   ok_pts = [m for m in cible.get("audit_g1", {}).get("marqueurs", []) if m["x"] >= df.index[0] and m["issue"] == "GAGNÉ"]
