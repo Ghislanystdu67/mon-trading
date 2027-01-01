@@ -114,11 +114,14 @@ CATALOGUE_FIGURES = [
     {"nom": "Megaphone", "sens": 0, "famille": "Volatilité", "regle": "Prudence / cassure"},
     {"nom": "Channel", "sens": 0, "famille": "Canal", "regle": "Bornes de canal"},
     {"nom": "Previous Week Sweep", "sens": 0, "famille": "Liquidity Sweep", "regle": "Sweep High/Low semaine réf. + reclaim"},
+    {"nom": "PDL Sweep Strategy", "sens": 1, "famille": "Liquidity Sweep", "regle": "Sweep PDL + reclaim + retest (cible 1:3)"},
+    {"nom": "Wolfe Wave Strategy", "sens": 1, "famille": "Harmonic / Wedge", "regle": "1-4 biseau + faux break 5 sur 1-3 -> EPA"},
+    {"nom": "Rejection Block Strategy", "sens": 1, "famille": "SMC", "regle": "Longue mèche de rejet -> retour & achat"},
     {"nom": "MSS + FVG", "sens": 0, "famille": "SMC", "regle": "Sweep + cassure structure + retour FVG"},
     {"nom": "AMD (Power of 3)", "sens": 0, "famille": "SMC", "regle": "Range + manipulation + distribution"},
     {"nom": "IFVG", "sens": 0, "famille": "SMC", "regle": "FVG inversé en clôture -> retest"},
     {"nom": "Breaker Block", "sens": 0, "famille": "SMC", "regle": "Liquidité + cassure + retour breaker"},
-    {"nom": "Golden / Death Cross", "sens": 0, "famille": "MA + Volume", "regle": "Croisement MA20/MA60 + volume optionnel"},
+    {"nom": "Golden / Death Cross", "sens": 0, "famille": "MA + Volume", "regle": "Croisement MA20/MA60 + volume tolérant"},
 ]
 
 st.set_page_config(
@@ -601,12 +604,15 @@ def analyser_fusion_bougies(df: pd.DataFrame, ratio_meche_min: float = 1.6) -> d
 
 
 def analyser_nouvelles_figures_et_courbe(df: pd.DataFrame) -> dict:
-  """Analyse les 6 familles d'images récentes + calcule la courbe comparative sur l'historique."""
+  """Analyse PWS, PDL Sweep, Wolfe Wave, Rejection Block, MSS+FVG, AMD, IFVG, Breaker & MA+Vol."""
   vide = {
       "valide": False, "sens": 0, "score_courbe": pd.Series(dtype=float),
-      "pws": "Neutre", "mss_fvg": "Neutre", "amd": "Neutre",
+      "pws": "Neutre", "pdl_sweep": "Neutre", "wolfe_wave": "Neutre", "rejection_block": "Neutre",
+      "mss_fvg": "Neutre", "amd": "Neutre",
+      "pdl_level": None, "epa_target": None, "rejection_zone": None,
       "ifvg_zone": None, "breaker_zone": None, "ma_cross": "Neutre",
-      "vol_ok": True, "rr_sweep_ok": True, "resume": "Nouvelles règles neutres",
+      "vol_ok": True, "vol_present": False, "rr_sweep_ok": True,
+      "prochaine_direction": "NEUTRE", "resume": "Nouvelles règles neutres",
   }
   if not verifier_df_valide(df, min_lignes=25):
     return vide
@@ -626,39 +632,67 @@ def analyser_nouvelles_figures_et_courbe(df: pd.DataFrame) -> dict:
   ma20 = pd.Series(closes).rolling(min(20, len(df)), min_periods=1).mean().to_numpy(dtype=float)
   ma60 = pd.Series(closes).rolling(min(60, len(df)), min_periods=1).mean().to_numpy(dtype=float)
   if ma20[-1] > ma60[-1] and ma20[-2] <= ma60[-2]:
-    ma_cross = "Golden Cross ↑"
-    ma_sens = 1
+    ma_cross, ma_sens = "Golden Cross ↑", 1
   elif ma20[-1] < ma60[-1] and ma20[-2] >= ma60[-2]:
-    ma_cross = "Death Cross ↓"
-    ma_sens = -1
+    ma_cross, ma_sens = "Death Cross ↓", -1
   else:
     ma_cross = "MA20>MA60" if ma20[-1] >= ma60[-1] else "MA20<MA60"
     ma_sens = 1 if ma20[-1] >= ma60[-1] else -1
 
-  # Previous Week Sweep (fenêtre précédente vs récente)
+  # Previous Week Sweep
   win_prev = min(40, max(10, len(df) // 3))
   prev_high = float(np.max(highs[-win_prev * 2 : -win_prev])) if len(df) > win_prev * 2 else float(np.max(highs[:-5]))
   prev_low = float(np.min(lows[-win_prev * 2 : -win_prev])) if len(df) > win_prev * 2 else float(np.min(lows[:-5]))
   pws, pws_sens, rr_sweep_ok = "Neutre", 0, True
   if highs[-1] > prev_high and closes[-1] < prev_high:
     pws, pws_sens = "PWS Sell Sweep ↓", -1
-    rr = (closes[-1] - prev_low) / max(highs[-1] - closes[-1], 1e-9)
-    rr_sweep_ok = rr >= 1.5
+    rr_sweep_ok = ((closes[-1] - prev_low) / max(highs[-1] - closes[-1], 1e-9)) >= 1.5
   elif lows[-1] < prev_low and closes[-1] > prev_low:
     pws, pws_sens = "PWS Buy Reclaim ↑", 1
-    rr = (prev_high - closes[-1]) / max(closes[-1] - lows[-1], 1e-9)
-    rr_sweep_ok = rr >= 1.5
+    rr_sweep_ok = ((prev_high - closes[-1]) / max(closes[-1] - lows[-1], 1e-9)) >= 1.5
+
+  # PDL Sweep Strategy (balayage du plus bas précédent + reclaim / retest)
+  pdl_level = float(np.min(lows[-min(len(df), 28):-4]))
+  pdl_sweep, pdl_sens = "Neutre", 0
+  if float(np.min(lows[-4:-1])) < pdl_level and closes[-1] >= pdl_level:
+    pdl_sweep, pdl_sens = "PDL Sweep Reclaim ↑", 1
+  elif abs(lows[-1] - pdl_level) <= max(closes[-1] * 0.002, (highs[-1] - lows[-1]) * 0.6) and closes[-1] >= opens[-1]:
+    pdl_sweep, pdl_sens = "PDL Retest ↑", 1
+
+  # Wolfe Wave Strategy (biseau 1-4 + faux break 5 sous ligne 1-3 -> EPA)
+  idx_w = np.arange(len(df), dtype=float)
+  fen_w = slice(max(0, len(df) - 36), len(df))
+  p1_y, p3_y = float(np.min(lows[fen_w][:18])), float(np.min(lows[fen_w][18:-2]))
+  p2_y, p4_y = float(np.max(highs[fen_w][:18])), float(np.max(highs[fen_w][18:-2]))
+  slope_13 = (p3_y - p1_y) / 18.0
+  line_13_last = p3_y + slope_13 * 2.0
+  epa_target = p4_y + ((p4_y - p2_y) * 0.55 if p4_y > p2_y else abs(closes[-1] - lows[-1]) * 3.0)
+  wolfe_wave, wolfe_sens = "Neutre", 0
+  if p3_y < p1_y and lows[-1] < line_13_last and closes[-1] > opens[-1]:
+    wolfe_wave, wolfe_sens = "Wolfe Wave 5 Reversal ↑", 1
+
+  # Rejection Block Strategy (longue mèche basse rejetant les creux -> retour & rejet)
+  rejection_zone, rejection_block, rej_sens = None, "Neutre", 0
+  for i in range(len(df) - 2, max(2, len(df) - 24), -1):
+    corps_i = max(abs(closes[i] - opens[i]), 1e-9)
+    meche_bas_i = min(opens[i], closes[i]) - lows[i]
+    if meche_bas_i >= corps_i * 1.8 and meche_bas_i >= (highs[i] - lows[i]) * 0.55:
+      rejection_zone = {"low": float(lows[i]), "high": float(min(opens[i], closes[i]))}
+      if lows[-1] <= rejection_zone["high"] and closes[-1] >= rejection_zone["low"] and closes[-1] >= opens[-1]:
+        rejection_block, rej_sens = "Rejection Block Retest ↑", 1
+      else:
+        rejection_block = "Rejection Block Zone"
+      break
 
   # MSS + FVG
-  swing_h = float(np.max(highs[-16:-3]))
-  swing_l = float(np.min(lows[-16:-3]))
+  swing_h, swing_l = float(np.max(highs[-16:-3])), float(np.min(lows[-16:-3]))
   mss_fvg, mss_sens = "Neutre", 0
   if closes[-1] > swing_h and np.min(lows[-3:]) < swing_l:
     mss_fvg, mss_sens = "MSS + FVG Bull ↑", 1
   elif closes[-1] < swing_l and np.max(highs[-3:]) > swing_h:
     mss_fvg, mss_sens = "MSS + FVG Bear ↓", -1
 
-  # AMD (Accumulation, Manipulation, Distribution)
+  # AMD
   range_fen = df.iloc[-24:-5] if len(df) >= 26 else df.iloc[:-3]
   r_hi, r_lo = float(range_fen["High"].max()), float(range_fen["Low"].min())
   amd, amd_sens = "Neutre", 0
@@ -686,28 +720,49 @@ def analyser_nouvelles_figures_et_courbe(df: pd.DataFrame) -> dict:
       breaker_zone = {"sens": -1, "low": float(lows[i]), "high": float(highs[i])}
       break
 
-  # Courbe comparative normalisée sur l'échelle du prix (base 0..100 -> projetée autour de MA20/EMA)
+  # Courbe comparative sur l'échelle du prix
   s_close = pd.Series(closes, index=df.index)
   ret_1 = s_close.pct_change().fillna(0.0)
   ma_diff = np.sign(ma20 - ma60) * 0.35
-  vol_boost = np.where(vols > 0, np.clip((vols / max(float(np.mean(vols[vols > 0])) if np.any(vols > 0) else 1.0, 1e-9)) - 1.0, -0.5, 0.5), 0.0)
-  courbe_score = (50.0 + (ret_1.cumsum() * 450.0) + pd.Series(ma_diff + vol_boost, index=df.index).rolling(6, min_periods=1).mean() * 25.0).clip(0.0, 100.0)
-  # Projection sur l'échelle prix pour tracer une courbe directe lisible
-  p_min, p_max = float(np.min(lows[-min(len(df), 120):])), float(np.max(highs[-min(len(df), 120):]))
-  amp_p = max(p_max - p_min, 1e-9)
-  courbe_prix = p_min + (courbe_score / 100.0) * amp_p
+  vol_boost = (
+      np.where(
+          vols > 0,
+          np.clip(
+              (vols / max(float(np.mean(vols[vols > 0])) if np.any(vols > 0) else 1.0, 1e-9)) - 1.0,
+              -0.5,
+              0.5,
+          ),
+          0.0,
+      )
+  )
+  courbe_score = (
+      50.0
+      + (ret_1.cumsum() * 450.0)
+      + pd.Series(ma_diff + vol_boost, index=df.index).rolling(6, min_periods=1).mean() * 25.0
+  ).clip(0.0, 100.0)
+  fen_vis = min(len(df), 120)
+  p_min, p_max = float(np.min(lows[-fen_vis:])), float(np.max(highs[-fen_vis:]))
+  courbe_prix = p_min + (courbe_score / 100.0) * max(p_max - p_min, 1e-9)
 
-  score_total = pws_sens + mss_sens + amd_sens + (ifvg_zone["sens"] if ifvg_zone else 0) + (breaker_zone["sens"] if breaker_zone else 0) + (ma_sens if vol_ok else 0)
+  score_total = (
+      pws_sens + pdl_sens + wolfe_sens + rej_sens + mss_sens + amd_sens
+      + (ifvg_zone["sens"] if ifvg_zone else 0)
+      + (breaker_zone["sens"] if breaker_zone else 0)
+      + (ma_sens if vol_ok else 0)
+  )
   sens = 1 if score_total >= 2 else (-1 if score_total <= -2 else 0)
+  prochaine_dir = "HAUSSE (prochaines bougies)" if sens == 1 else ("BAISSE (prochaines bougies)" if sens == -1 else "NEUTRE / CONSOLIDATION")
   return {
-      "valide": sens != 0 or pws_sens != 0 or mss_sens != 0 or amd_sens != 0,
+      "valide": sens != 0 or any(x != 0 for x in (pws_sens, pdl_sens, wolfe_sens, rej_sens, mss_sens, amd_sens)),
       "sens": sens, "score_total": score_total,
       "courbe_prix": courbe_prix, "courbe_score": courbe_score,
-      "pws": pws, "prev_high": prev_high, "prev_low": prev_low,
+      "pws": pws, "pdl_sweep": pdl_sweep, "wolfe_wave": wolfe_wave, "rejection_block": rejection_block,
+      "pdl_level": pdl_level, "epa_target": float(epa_target), "rejection_zone": rejection_zone,
       "mss_fvg": mss_fvg, "amd": amd,
       "ifvg_zone": ifvg_zone, "breaker_zone": breaker_zone,
       "ma_cross": ma_cross, "vol_ok": vol_ok, "vol_present": vol_present, "rr_sweep_ok": rr_sweep_ok,
-      "resume": f"{pws} | {mss_fvg} | {amd} | {ma_cross} (vol {'OK' if vol_present else 'absent/férié'})",
+      "prochaine_direction": prochaine_dir,
+      "resume": f"{prochaine_dir} | {pws} | {pdl_sweep} | {wolfe_wave} | {rejection_block} | {mss_fvg} | {amd} | {ma_cross} (vol {'OK' if vol_present else 'absent/férié'})",
   }
 
 
@@ -727,7 +782,10 @@ def calculer_frvp_structure(df: pd.DataFrame, est_hausse: bool, nb_bins: int = 2
   hist = np.zeros(nb_bins, dtype=float)
   for i, (_, r) in enumerate(fen.iterrows()):
     mask = (centers >= float(r["Low"])) & (centers <= float(r["High"]))
-    hist[int(np.argmin(np.abs(centers - float(r["Close"])))) if not np.any(mask) else mask] += vols[i] / (1.0 if not np.any(mask) else float(np.sum(mask)))
+    if not np.any(mask):
+      hist[int(np.argmin(np.abs(centers - float(r["Close"]))))] += vols[i]
+    else:
+      hist[mask] += vols[i] / float(np.sum(mask))
   poc = float(centers[int(np.argmax(hist))])
   prix = float(fen["Close"].iloc[-1])
   tol = max((high_s - low_s) * 0.035, prix * 0.0015)
@@ -1437,7 +1495,7 @@ def construire_decision_simple(cible: dict) -> dict:
           f'<div style="font-size:1rem;line-height:1.45;">🎯 {phrase}</div>'
           f'<div style="font-size:0.84rem;color:#94a3b8;margin-top:6px;">'
           f'Fusion : <b>{fus.get("resume", "Neutre")}</b> • FRVP : <b>{frvp.get("etat_retracement", "N/A")}</b> • '
-          f'Courbe nouvelles règles : <b>{nouv_sens}</b> ({nouv.get("resume", "Neutre")}) • '
+          f'Courbe nouvelles règles : <b>{nouv_sens}</b> ({nouv.get("prochaine_direction", "NEUTRE")}) • '
           f'Confluence : <b>{criteres_ok}/5</b> ({", ".join(details) if details else "base"}) • '
           f'Ratio TP1 : <b>1:{rr_tp1:.2f}</b> • Gain : <b>+{cible["gain_eur"]:.2f} €</b> / Perte max : <b>-{cible["risque_eur"]:.2f} €</b></div></div>'
       ),
@@ -1473,7 +1531,7 @@ cfg_rapide = config_chiffres_rapides[chiffres_choix]
 sync_auto_30m = st.sidebar.checkbox("Cycle auto M30 / VP veille (30 min)", value=True)
 afficher_graph_vp = st.sidebar.checkbox("Graphique 2 : VP réf. & Sessions (inchangé)", value=True)
 afficher_graph_sneaky = st.sidebar.checkbox("Graphique 3 : Sneaky Pivot M15 (Or & BTC)", value=True)
-afficher_courbe_nouvelles_regles = st.sidebar.checkbox("Courbe comparative nouvelles règles (PWS/MSS/AMD/IFVG/Breaker)", value=True)
+afficher_courbe_nouvelles_regles = st.sidebar.checkbox("Courbe comparative nouvelles règles (PWS/PDL/Wolfe/Rej/MSS/AMD)", value=True)
 mode_veille_btc = st.sidebar.selectbox("Veille BTC (3e graphique)", ["00:00 UTC", "24h glissantes"], 0)
 auto_affinage_actif = st.sidebar.checkbox("Auto-affinage SL & entrée (audit)", value=True)
 
@@ -1758,7 +1816,7 @@ def afficher_captures_annotees(cible: dict | None) -> None:
 def afficher_legende_pie(avec_vp: bool = False) -> None:
   vp_txt = (
       " • <b>POC FRVP</b> : plus gros volume sur la structure récente • <b>Moy. réf.</b> : milieu haut/bas dernière séance • <b>POC réf.</b> : prix le plus échangé • <b>VAH / VAL réf.</b> : zone 70% volume • <b>Profil réf.</b> : histogramme"
-      if avec_vp else " • <b>POC FRVP</b> : niveau de retracement principal • <b>Courbe nouvelles règles</b> : comparaison directe PWS/MSS/AMD/IFVG/Breaker/MA+Vol"
+      if avec_vp else " • <b>POC FRVP</b> : niveau de retracement principal • <b>Courbe nouvelles règles</b> : comparaison directe PWS/PDL/Wolfe/Rej/MSS/AMD/IFVG/Breaker/MA+Vol"
   )
   st.markdown(f'<div class="box-legende-pie"><b>Légende :</b> <b>SL</b> = stop-loss • <b>TP1–TP3</b> = prises de profit • <b>EMA 21</b> • <b>VWAP</b> • <b>RSI</b> • <b>OB</b> (bleu) • <b>FVG</b> (violet){vp_txt}</div>', unsafe_allow_html=True)
 
@@ -1791,9 +1849,19 @@ def afficher_graphique_seul(cible: dict) -> None:
   fig.add_trace(go.Candlestick(x=df_cible.index, open=df_cible["Open"], high=df_cible["High"], low=df_cible["Low"], close=df_cible["Close"], name="Prix", increasing=dict(line=dict(color="#10b981"), fillcolor="#10b981"), decreasing=dict(line=dict(color="#ef4444"), fillcolor="#ef4444")), row=1, col=1)
   if afficher_zones_smc:
     x0_z, x1_z = df_cible.index[max(0, len(df_cible) - 24)], df_cible.index[-1]
-    for zone, col, fill in [(smc_vid.get("ob_zone"), "#60a5fa", "rgba(96, 165, 250, 0.14)"), (smc_vid.get("fvg_zone"), "#a78bfa", "rgba(167, 139, 250, 0.16)"), (nouv.get("ifvg_zone"), "#f97316", "rgba(249, 115, 22, 0.14)"), (nouv.get("breaker_zone"), "#14b8a6", "rgba(20, 184, 166, 0.14)")]:
+    for zone, col, fill in [
+        (smc_vid.get("ob_zone"), "#60a5fa", "rgba(96, 165, 250, 0.14)"),
+        (smc_vid.get("fvg_zone"), "#a78bfa", "rgba(167, 139, 250, 0.16)"),
+        (nouv.get("ifvg_zone"), "#f97316", "rgba(249, 115, 22, 0.14)"),
+        (nouv.get("breaker_zone"), "#14b8a6", "rgba(20, 184, 166, 0.14)"),
+        (nouv.get("rejection_zone"), "#34d399", "rgba(52, 211, 153, 0.14)"),
+    ]:
       if zone:
         fig.add_shape(type="rect", x0=x0_z, x1=x1_z, y0=zone["low"], y1=zone["high"], line=dict(width=1.2, color=col), fillcolor=fill, row=1, col=1)
+    if isinstance(nouv.get("pdl_level"), (int, float)):
+      ajouter_niveau_droit(fig, float(nouv["pdl_level"]), "PDL", "#38bdf8", row=1, col=1, dash="dot", width=1.2)
+    if isinstance(nouv.get("epa_target"), (int, float)) and nouv.get("wolfe_wave") != "Neutre":
+      ajouter_niveau_droit(fig, float(nouv["epa_target"]), "EPA", "#a78bfa", row=1, col=1, dash="dash", width=1.2)
     if frvp.get("poc_structure") is not None:
       ajouter_niveau_droit(fig, float(frvp["poc_structure"]), "POC FRVP", "#facc15", row=1, col=1, dash="dashdot", width=1.6)
     for yv, col, lbl in [(cible["entree"], "#60a5fa", "ENTRÉE"), (cible["stop"], "#f87171", "SL"), (cible["tp1"], "#6ee7b7", "TP1"), (cible["tp2"], "#34d399", "TP2"), (cible["tp3"], "#10b981", "TP3")]:
@@ -1960,6 +2028,9 @@ with st.expander("📖 Lexique des sigles", expanded=False):
         <thead><tr><th>Sigle</th><th>Signification</th></tr></thead>
         <tbody>
           <tr><td><b>Previous Week Sweep</b></td><td>Balayage du haut/bas de la période précédente + réintégration (filtre R:R)</td></tr>
+          <tr><td><b>PDL Sweep Strategy</b></td><td>Sweep du Previous Day Low + reclaim + retest avec rejet haussier (cible 1:3)</td></tr>
+          <tr><td><b>Wolfe Wave Strategy</b></td><td>Biseau 1–4 + faux break 5 sous ligne 1–3 → retournement vers ligne EPA</td></tr>
+          <tr><td><b>Rejection Block Strategy</b></td><td>Zone de longue mèche basse rejetant les creux → retour et achat</td></tr>
           <tr><td><b>MSS + FVG</b></td><td>Prise de liquidité + cassure de structure + retour dans le FVG</td></tr>
           <tr><td><b>AMD</b></td><td>Accumulation, Manipulation (faux mouvement) et Distribution</td></tr>
           <tr><td><b>IFVG</b></td><td>FVG cassé en clôture qui devient résistance/support au retest</td></tr>
